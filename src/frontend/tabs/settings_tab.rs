@@ -80,15 +80,22 @@ pub fn render(ui: &mut egui::Ui, theme: &mut GlobalTheme, settings: &mut Setting
 
         ui.add_space(12.0);
 
-        ui.add_enabled_ui(settings.serial_port_state == SerialPortUiState::Closed, |ui| {
-            egui::ComboBox::from_id_salt("settings_serial_port_selector")
-                .width(180.0)
-                .selected_text(serial_port_options[settings.selected_serial_port])
-                .show_ui(ui, |ui| {
-                    for (index, port_name) in serial_port_options.iter().enumerate() {
-                        ui.selectable_value(&mut settings.selected_serial_port, index, *port_name);
-                    }
-                });
-        });
+        ui.add_enabled_ui(
+            settings.serial_port_state == SerialPortUiState::Closed,
+            |ui| {
+                egui::ComboBox::from_id_salt("settings_serial_port_selector")
+                    .width(180.0)
+                    .selected_text(serial_port_options[settings.selected_serial_port])
+                    .show_ui(ui, |ui| {
+                        for (index, port_name) in serial_port_options.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut settings.selected_serial_port,
+                                index,
+                                *port_name,
+                            );
+                        }
+                    });
+            },
+        );
     });
 }

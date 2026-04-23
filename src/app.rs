@@ -22,7 +22,8 @@ impl CerberusApp {
 impl eframe::App for CerberusApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.bridge.tick();
-        self.frontend_view.render(ctx, self.bridge.state());
+        let state = self.bridge.snapshot();
+        self.frontend_view.render(ctx, &state, &mut self.bridge);
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 }

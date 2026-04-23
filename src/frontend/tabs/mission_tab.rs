@@ -87,7 +87,8 @@ impl MissionTab {
             ui.label(egui::RichText::new("Mission Display").strong());
             ui.add_space(4.0);
 
-            let total_width = (SELECTOR_COLUMN_WIDTH * 2.0) + CENTER_FRAME_WIDTH + (DISPLAY_GAP * 2.0);
+            let total_width =
+                (SELECTOR_COLUMN_WIDTH * 2.0) + CENTER_FRAME_WIDTH + (DISPLAY_GAP * 2.0);
 
             ui.horizontal(|ui| {
                 let lead_space = (ui.available_width() - total_width).max(0.0) * 0.5;
@@ -152,7 +153,10 @@ impl MissionTab {
 
     fn render_center_frame(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_size(egui::vec2(CENTER_FRAME_WIDTH - 16.0, CENTER_FRAME_HEIGHT - 16.0));
+            ui.set_min_size(egui::vec2(
+                CENTER_FRAME_WIDTH - 16.0,
+                CENTER_FRAME_HEIGHT - 16.0,
+            ));
             ui.label(egui::RichText::new("Center Frame").strong());
             ui.separator();
 
@@ -252,7 +256,11 @@ impl MissionTab {
                 ui.strong("Unit");
                 ui.end_row();
 
-                for field in self.telemetry_fields.iter().filter(|field| field.group == group) {
+                for field in self
+                    .telemetry_fields
+                    .iter()
+                    .filter(|field| field.group == group)
+                {
                     ui.monospace(field.parameter);
                     ui.label(egui::RichText::new(&field.value).monospace().weak());
                     ui.monospace(field.unit);

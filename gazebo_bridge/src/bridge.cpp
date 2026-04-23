@@ -7,7 +7,11 @@
 #include <csignal>
 #include <iostream>
 #include <string_view>
+#include <utility>
 #include <thread>
+
+#include <gz/msgs.hh>
+#include <gz/transport.hh>
 
 namespace cerberus_bridge {
 
@@ -18,7 +22,48 @@ void handle_signal(int) {
     g_running = false;
 }
 
-class MockGazeboAdapter {
+class GazeboActuatorPublisher {
+public:
+    bool start(std::string topic) {
+        topic_ = std::move(topic);
+        publisher_ = node_.Advertise<gz::msgs::Actuators>(topic_);
+        if (!publisher_) {
+            std::cerr << "[bridge] failed to advertise Gazebo topic " << topic_ << std::endl;
+            return false;
+        }
+
+        std::cout << "[bridge] publishing actuator commands on " << topic_ << std::endl;
+        return true;
+    }
+
+    void apply(const ActuatorCommand& command) {
+        gz::msgs::Actuators message;
+        message.add_velocity(command.motors[0]);
+        message.add_velocity(command.motors[1]);
+        message.add_velocity(command.motors[2]);
+        message.add_velocity(command.motors[3]);
+
+        if (!publisher_.Publish(message)) {
+            std::cerr << "[bridge] failed to publish actuator seq=" << command.sequence
+                      << " on " << topic_ << std::endl;
+            return;
+        }
+
+        std::cout << "[bridge] published actuator seq=" << command.sequence
+                  << " m0=" << command.motors[0]
+                  << " m1=" << command.motors[1]
+                  << " m2=" << command.motors[2]
+                  << " m3=" << command.motors[3]
+                  << std::endl;
+    }
+
+private:
+    gz::transport::Node node_;
+    gz::transport::Node::Publisher publisher_;
+    std::string topic_ = "/X3/gazebo/command/motor_speed";
+};
+
+class SensorSampler {
 public:
     SensorFrame sample(std::uint64_t sequence) const {
         const double t = static_cast<double>(sequence) * 0.02;
@@ -36,15 +81,6 @@ public:
         frame.pitch = static_cast<float>(0.05 * std::cos(t * 0.2));
         frame.yaw = static_cast<float>(0.10 * std::sin(t * 0.1));
         return frame;
-    }
-
-    void apply(const ActuatorCommand& command) {
-        std::cout << "[bridge] actuator seq=" << command.sequence
-                  << " m0=" << command.motors[0]
-                  << " m1=" << command.motors[1]
-                  << " m2=" << command.motors[2]
-                  << " m3=" << command.motors[3]
-                  << std::endl;
     }
 };
 
@@ -65,12 +101,17 @@ public:
             return 1;
         }
 
+        if (!actuator_publisher_.start("/X3/gazebo/command/motor_speed")) {
+            server_.stop();
+            return 1;
+        }
+
         std::cout << "[bridge] listening on 127.0.0.1:" << port_ << std::endl;
         std::cout << "[bridge] waiting for Rust backend connection" << std::endl;
 
         std::uint64_t sequence = 0;
         while (g_running) {
-            const auto frame = adapter_.sample(sequence);
+            const auto frame = sensor_sampler_.sample(sequence);
 
             if (server_.has_client()) {
                 server_.send_line(to_sensor_line(frame));
@@ -78,7 +119,7 @@ public:
 
             while (auto line = server_.poll_line()) {
                 if (const auto command = parse_actuator_line(*line)) {
-                    adapter_.apply(*command);
+                    actuator_publisher_.apply(*command);
                 } else {
                     std::cout << "[bridge] ignored line: " << *line << std::endl;
                 }
@@ -96,7 +137,8 @@ private:
     std::uint16_t port_;
     std::chrono::milliseconds tick_;
     TcpServer server_;
-    MockGazeboAdapter adapter_;
+    GazeboActuatorPublisher actuator_publisher_;
+    SensorSampler sensor_sampler_;
 };
 
 } // namespace

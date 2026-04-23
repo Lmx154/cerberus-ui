@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::bridge::AppState;
+use crate::bridge::{AppBridge, AppState};
 
 use super::tabs::mission_tab::MissionTab;
 use super::tabs::settings_tab::{GlobalTheme, SettingsTabState};
@@ -19,6 +19,7 @@ pub struct FrontendView {
     active_tab: FrontendTab,
     theme: GlobalTheme,
     mission_tab: MissionTab,
+    hil_tab: hil_tab::HilTabState,
     settings_tab: SettingsTabState,
 }
 
@@ -28,11 +29,12 @@ impl FrontendView {
             active_tab: FrontendTab::Mission,
             theme: GlobalTheme::Dark,
             mission_tab: MissionTab::new(),
+            hil_tab: hil_tab::HilTabState::new(),
             settings_tab: SettingsTabState::new(),
         }
     }
 
-    pub fn render(&mut self, ctx: &egui::Context, state: &AppState) {
+    pub fn render(&mut self, ctx: &egui::Context, state: &AppState, bridge: &mut AppBridge) {
         self.theme.apply(ctx);
 
         egui::TopBottomPanel::top("tab_bar").show(ctx, |ui| {
@@ -54,7 +56,7 @@ impl FrontendView {
                     }
                     FrontendTab::Debug => debug_tab::render(ui, state),
                     FrontendTab::Mission => self.mission_tab.render(ui),
-                    FrontendTab::Hil => hil_tab::render(ui),
+                    FrontendTab::Hil => hil_tab::render(ui, state, &mut self.hil_tab, bridge),
                     FrontendTab::Data => data_tab::render(ui),
                 });
         });

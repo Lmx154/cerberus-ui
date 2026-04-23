@@ -1,3 +1,34 @@
+#[derive(Clone)]
 pub struct AppState {
     pub current_time: String,
+    pub gazebo_bridge: GazeboBridgeStats,
+}
+
+#[derive(Clone)]
+pub struct GazeboBridgeStats {
+    pub endpoint: String,
+    pub connected: bool,
+    pub connected_for_secs: Option<u64>,
+    pub connection_attempts: u64,
+    pub actuator_frames_sent: u64,
+    pub sensor_frames_received: u64,
+    pub last_sensor_sequence: Option<u64>,
+    pub last_sensor_time_us: Option<u64>,
+    pub last_error: Option<String>,
+}
+
+impl Default for GazeboBridgeStats {
+    fn default() -> Self {
+        Self {
+            endpoint: "127.0.0.1:9000".to_string(),
+            connected: false,
+            connected_for_secs: None,
+            connection_attempts: 0,
+            actuator_frames_sent: 0,
+            sensor_frames_received: 0,
+            last_sensor_sequence: None,
+            last_sensor_time_us: None,
+            last_error: None,
+        }
+    }
 }

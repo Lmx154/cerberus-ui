@@ -7,7 +7,7 @@ This directory contains a small C++ host-side bridge that sits between the Rust 
 - Listens on `localhost` for the Rust backend.
 - Streams synthetic sensor frames to the backend.
 - Accepts actuator commands from the backend.
-- Provides a clean place to replace the mock adapter with Gazebo Transport subscriptions and publishers.
+- Publishes actuator commands into Gazebo Transport on `/X3/gazebo/command/motor_speed`.
 
 ## Build
 
@@ -35,3 +35,7 @@ The bridge uses simple newline-delimited text frames for now:
 - `ACTUATOR ...` for backend-to-bridge actuator commands.
 
 This keeps the first implementation easy to debug before moving to a binary packet format.
+
+The bridge publishes actuator commands to Gazebo on:
+
+- `/X3/gazebo/command/motor_speed` as `gz.msgs.Actuators`
