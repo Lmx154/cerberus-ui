@@ -17,7 +17,17 @@ Cerberus is a native Rust desktop app built with `eframe/egui` using a 3-layer a
 - Landing tab on startup: **Mission**.
 - Settings currently controls the global theme (Dark/Light).
 - Debug currently shows a live local time feed from app state.
-- Mission, HIL, and Data are placeholder panes for now.
+- Mission now includes a telemetry workspace:
+  - Top-centered mission display area.
+  - Left and right telemetry selectors (3 dropdowns per side).
+  - Center frame with switchable content:
+    - Long telemetry list (scrollable inside the frame).
+    - 3D visual placeholder.
+  - Collapsible telemetry fields panel (hidden/collapsed by default).
+  - Telemetry fields grouped by Sensors and System, each with parameter/value/unit columns.
+  - Values are currently frontend placeholders (`--`) pending live bridge wiring.
+- HIL and Data remain placeholder panes.
+- App-wide content overflow scrolling is enabled in the shared frontend container.
 
 ## Project Structure
 
@@ -40,6 +50,7 @@ Cerberus is a native Rust desktop app built with `eframe/egui` using a 3-layer a
 - `src/frontend/frontend_view.rs`
   - Top-level frontend container.
   - Owns active tab and global theme state.
+  - Applies shared scroll behavior for tab content overflow.
   - Routes rendering to per-tab modules.
 
 - `src/frontend/tabs/settings_tab.rs`
@@ -49,7 +60,10 @@ Cerberus is a native Rust desktop app built with `eframe/egui` using a 3-layer a
   - Debug tab UI (currently shows live time feed).
 
 - `src/frontend/tabs/mission_tab.rs`
-  - Mission tab placeholder.
+  - Mission telemetry workspace UI.
+  - Left/right selector columns for telemetry field selection.
+  - Switchable center frame (long telemetry list or 3D placeholder).
+  - Collapsible telemetry fields table grouped by Sensors/System.
 
 - `src/frontend/tabs/hil_tab.rs`
   - HIL tab placeholder.
