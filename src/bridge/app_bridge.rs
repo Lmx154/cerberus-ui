@@ -1,12 +1,13 @@
 use std::time::{Duration, Instant};
 
-use crate::backend::TimeService;
+use crate::backend::{TimeService, UartPortInfo, UartService};
 
 use super::AppState;
 use super::gazebo_bridge_client::GazeboBridgeClient;
 
 pub struct AppBridge {
     time_service: TimeService,
+    uart_service: UartService,
     state: AppState,
     last_refresh: Instant,
     refresh_interval: Duration,
@@ -16,14 +17,18 @@ pub struct AppBridge {
 impl AppBridge {
     pub fn new() -> Self {
         let time_service = TimeService::new();
+        let uart_service = UartService::new();
         let current_time = time_service.current_time();
         let gazebo_client = GazeboBridgeClient::new("127.0.0.1:9000");
+        let uart = Self::uart_state_from(&uart_service);
 
         Self {
             time_service,
+            uart_service,
             state: AppState {
                 current_time,
                 gazebo_bridge: gazebo_client.stats(),
+                uart,
             },
             last_refresh: Instant::now(),
             refresh_interval: Duration::from_millis(250),
@@ -34,6 +39,8 @@ impl AppBridge {
     pub fn tick(&mut self) {
         if self.last_refresh.elapsed() >= self.refresh_interval {
             self.state.current_time = self.time_service.current_time();
+            self.uart_service.poll_connection();
+            self.refresh_uart_state();
             self.gazebo_client.poll();
             self.state.gazebo_bridge = self.gazebo_client.stats();
             self.state.gazebo_bridge.connected_for_secs = self
@@ -46,6 +53,23 @@ impl AppBridge {
 
     pub fn snapshot(&self) -> AppState {
         self.state.clone()
+    }
+
+    pub fn open_uart(&mut self, port_name: &str) -> Result<(), String> {
+        let result = self.uart_service.open(port_name);
+        self.refresh_uart_state();
+        result
+    }
+
+    pub fn close_uart(&mut self) {
+        self.uart_service.close();
+        self.refresh_uart_state();
+    }
+
+    pub fn list_uart_ports(&mut self) -> Vec<UartPortInfo> {
+        let ports = self.uart_service.list_ports();
+        self.refresh_uart_state();
+        ports
     }
 
     pub fn connect_gazebo_bridge(&mut self, endpoint: &str) -> Result<(), String> {
@@ -72,5 +96,18 @@ impl AppBridge {
             .connected_for()
             .map(|duration| duration.as_secs());
         result
+    }
+
+    fn refresh_uart_state(&mut self) {
+        self.state.uart = Self::uart_state_from(&self.uart_service);
+    }
+
+    fn uart_state_from(uart_service: &UartService) -> super::app_state::UartState {
+        super::app_state::UartState {
+            available_ports: uart_service.available_ports().to_vec(),
+            connected: uart_service.is_open(),
+            selected_port: uart_service.port_name().map(ToString::to_string),
+            last_error: uart_service.last_error().map(ToString::to_string),
+        }
     }
 }

@@ -1,0 +1,176 @@
+use std::time::Duration;
+
+use serialport::{SerialPort, SerialPortInfo, SerialPortType};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UartPortInfo {
+    pub port_name: String,
+    pub display_name: String,
+}
+
+pub struct UartService {
+    port: Option<Box<dyn SerialPort>>,
+    port_name: Option<String>,
+    available_ports: Vec<UartPortInfo>,
+    last_error: Option<String>,
+}
+
+impl UartService {
+    pub fn new() -> Self {
+        let mut service = Self {
+            port: None,
+            port_name: None,
+            available_ports: Vec::new(),
+            last_error: None,
+        };
+        service.list_ports();
+        service
+    }
+
+    pub fn open(&mut self, port_name: &str) -> Result<(), String> {
+        let port_name = port_name.trim();
+        if port_name.is_empty() {
+            let error = "no UART port selected".to_string();
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
+
+        if self.is_open() {
+            self.close();
+        }
+
+        match serialport::new(port_name, 115_200)
+            .timeout(Duration::from_millis(100))
+            .open()
+        {
+            Ok(port) => {
+                self.port = Some(port);
+                self.port_name = Some(port_name.to_string());
+                self.last_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                let error = format!("failed to open {port_name}: {error}");
+                self.last_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.port = None;
+        self.port_name = None;
+    }
+
+    pub fn list_ports(&mut self) -> Vec<UartPortInfo> {
+        match serialport::available_ports() {
+            Ok(ports) => {
+                self.available_ports = ports
+                    .into_iter()
+                    .map(|port| UartPortInfo {
+                        display_name: format_port_display_name(&port),
+                        port_name: port.port_name,
+                    })
+                    .collect();
+                self.available_ports
+                    .sort_by(|a, b| a.display_name.cmp(&b.display_name));
+                self.last_error = None;
+            }
+            Err(error) => {
+                self.available_ports.clear();
+                self.last_error = Some(format!("failed to list UART ports: {error}"));
+            }
+        }
+
+        self.available_ports.clone()
+    }
+
+    pub fn poll_connection(&mut self) {
+        let Some(active_port) = self.port_name.clone() else {
+            return;
+        };
+
+        let io_error = self
+            .port
+            .as_mut()
+            .and_then(|port| port.bytes_to_read().err());
+
+        let mut port_missing = false;
+        match serialport::available_ports() {
+            Ok(ports) => {
+                self.available_ports = ports
+                    .into_iter()
+                    .map(|port| UartPortInfo {
+                        display_name: format_port_display_name(&port),
+                        port_name: port.port_name,
+                    })
+                    .collect();
+                self.available_ports
+                    .sort_by(|a, b| a.display_name.cmp(&b.display_name));
+                port_missing = !self
+                    .available_ports
+                    .iter()
+                    .any(|port| port.port_name == active_port);
+            }
+            Err(error) => {
+                self.last_error = Some(format!("failed to list UART ports: {error}"));
+            }
+        }
+
+        if io_error.is_none() && !port_missing {
+            return;
+        }
+
+        self.close();
+        let reason = if let Some(error) = io_error {
+            format!("I/O probe failed: {error}")
+        } else {
+            "device is no longer present".to_string()
+        };
+        self.last_error = Some(format!("UART port {active_port} disconnected ({reason})"));
+    }
+
+    pub fn available_ports(&self) -> &[UartPortInfo] {
+        &self.available_ports
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.port.is_some()
+    }
+
+    pub fn port_name(&self) -> Option<&str> {
+        self.port_name.as_deref()
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+}
+
+fn format_port_display_name(port: &SerialPortInfo) -> String {
+    let label = match &port.port_type {
+        SerialPortType::UsbPort(usb) => {
+            let mut parts = Vec::new();
+            if let Some(product) = usb.product.as_deref().filter(|value| !value.trim().is_empty()) {
+                parts.push(product.trim().to_string());
+            }
+            if let Some(manufacturer) = usb
+                .manufacturer
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                parts.push(manufacturer.trim().to_string());
+            }
+            if parts.is_empty() {
+                "USB serial device".to_string()
+            } else {
+                parts.join(" - ")
+            }
+        }
+        SerialPortType::BluetoothPort => "Bluetooth serial device".to_string(),
+        SerialPortType::PciPort => "PCI serial device".to_string(),
+        SerialPortType::Unknown => "Serial device".to_string(),
+    };
+
+    format!("{label} ({})", port.port_name)
+}

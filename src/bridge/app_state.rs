@@ -1,7 +1,10 @@
+use crate::backend::UartPortInfo;
+
 #[derive(Clone)]
 pub struct AppState {
     pub current_time: String,
     pub gazebo_bridge: GazeboBridgeStats,
+    pub uart: UartState,
 }
 
 #[derive(Clone)]
@@ -31,4 +34,12 @@ impl Default for GazeboBridgeStats {
             last_error: None,
         }
     }
+}
+
+#[derive(Clone, Default)]
+pub struct UartState {
+    pub available_ports: Vec<UartPortInfo>,
+    pub connected: bool,
+    pub selected_port: Option<String>,
+    pub last_error: Option<String>,
 }

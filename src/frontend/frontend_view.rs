@@ -51,9 +51,13 @@ impl FrontendView {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.active_tab {
-                    FrontendTab::Settings => {
-                        settings_tab::render(ui, &mut self.theme, &mut self.settings_tab)
-                    }
+                    FrontendTab::Settings => settings_tab::render(
+                        ui,
+                        state,
+                        bridge,
+                        &mut self.theme,
+                        &mut self.settings_tab,
+                    ),
                     FrontendTab::Debug => debug_tab::render(ui, state),
                     FrontendTab::Mission => self.mission_tab.render(ui),
                     FrontendTab::Hil => hil_tab::render(ui, state, &mut self.hil_tab, bridge),
