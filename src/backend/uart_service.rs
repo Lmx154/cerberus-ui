@@ -1,3 +1,4 @@
+use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
 use serialport::{SerialPort, SerialPortInfo, SerialPortType};
@@ -130,6 +131,39 @@ impl UartService {
         self.last_error = Some(format!("UART port {active_port} disconnected ({reason})"));
     }
 
+    pub fn read_available(&mut self) -> Result<Vec<u8>, String> {
+        let Some(port) = self.port.as_mut() else {
+            return Ok(Vec::new());
+        };
+
+        let bytes_to_read = match port.bytes_to_read() {
+            Ok(bytes_to_read) => bytes_to_read as usize,
+            Err(error) => {
+                let error = format!("failed to inspect UART read buffer: {error}");
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+
+        if bytes_to_read == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut bytes = vec![0u8; bytes_to_read.min(4096)];
+        match port.read(&mut bytes) {
+            Ok(read_len) => {
+                bytes.truncate(read_len);
+                Ok(bytes)
+            }
+            Err(error) if error.kind() == ErrorKind::TimedOut => Ok(Vec::new()),
+            Err(error) => {
+                let error = format!("failed to read UART bytes: {error}");
+                self.last_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     pub fn available_ports(&self) -> &[UartPortInfo] {
         &self.available_ports
     }
@@ -151,7 +185,11 @@ fn format_port_display_name(port: &SerialPortInfo) -> String {
     let label = match &port.port_type {
         SerialPortType::UsbPort(usb) => {
             let mut parts = Vec::new();
-            if let Some(product) = usb.product.as_deref().filter(|value| !value.trim().is_empty()) {
+            if let Some(product) = usb
+                .product
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
                 parts.push(product.trim().to_string());
             }
             if let Some(manufacturer) = usb

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use crate::backend::{TimeService, UartPortInfo, UartService};
+use crate::backend::{HilinkParserService, TimeService, UartPortInfo, UartService};
 
 use super::AppState;
 use super::gazebo_bridge_client::GazeboBridgeClient;
@@ -8,6 +8,7 @@ use super::gazebo_bridge_client::GazeboBridgeClient;
 pub struct AppBridge {
     time_service: TimeService,
     uart_service: UartService,
+    hilink_parser: HilinkParserService,
     state: AppState,
     last_refresh: Instant,
     refresh_interval: Duration,
@@ -18,17 +19,21 @@ impl AppBridge {
     pub fn new() -> Self {
         let time_service = TimeService::new();
         let uart_service = UartService::new();
+        let hilink_parser = HilinkParserService::new();
         let current_time = time_service.current_time();
         let gazebo_client = GazeboBridgeClient::new("127.0.0.1:9000");
         let uart = Self::uart_state_from(&uart_service);
+        let hilink = hilink_parser.telemetry();
 
         Self {
             time_service,
             uart_service,
+            hilink_parser,
             state: AppState {
                 current_time,
                 gazebo_bridge: gazebo_client.stats(),
                 uart,
+                hilink,
             },
             last_refresh: Instant::now(),
             refresh_interval: Duration::from_millis(250),
@@ -40,6 +45,7 @@ impl AppBridge {
         if self.last_refresh.elapsed() >= self.refresh_interval {
             self.state.current_time = self.time_service.current_time();
             self.uart_service.poll_connection();
+            self.poll_uart_hilink();
             self.refresh_uart_state();
             self.gazebo_client.poll();
             self.state.gazebo_bridge = self.gazebo_client.stats();
@@ -100,6 +106,19 @@ impl AppBridge {
 
     fn refresh_uart_state(&mut self) {
         self.state.uart = Self::uart_state_from(&self.uart_service);
+        self.state.hilink = self.hilink_parser.telemetry();
+    }
+
+    fn poll_uart_hilink(&mut self) {
+        if !self.uart_service.is_open() {
+            return;
+        }
+
+        match self.uart_service.read_available() {
+            Ok(bytes) if !bytes.is_empty() => self.hilink_parser.push_rx_bytes(&bytes),
+            Ok(_) => {}
+            Err(error) => eprintln!("failed to poll UART HILink bytes: {error}"),
+        }
     }
 
     fn uart_state_from(uart_service: &UartService) -> super::app_state::UartState {

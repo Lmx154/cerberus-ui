@@ -1,10 +1,11 @@
-use crate::backend::UartPortInfo;
+use crate::backend::{HilinkTelemetryState, UartPortInfo};
 
 #[derive(Clone)]
 pub struct AppState {
     pub current_time: String,
     pub gazebo_bridge: GazeboBridgeStats,
     pub uart: UartState,
+    pub hilink: HilinkTelemetryState,
 }
 
 #[derive(Clone)]
