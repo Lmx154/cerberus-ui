@@ -1,3 +1,4 @@
-pub mod clock_view;
+pub mod frontend_view;
+mod tabs;
 
-pub use clock_view::ClockView;
+pub use frontend_view::FrontendView;
