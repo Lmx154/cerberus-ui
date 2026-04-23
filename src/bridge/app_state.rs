@@ -6,6 +6,7 @@ pub struct AppState {
     pub gazebo_bridge: GazeboBridgeStats,
     pub uart: UartState,
     pub hilink: HilinkTelemetryState,
+    pub serial_monitor: SerialMonitorState,
 }
 
 #[derive(Clone)]
@@ -43,4 +44,13 @@ pub struct UartState {
     pub connected: bool,
     pub selected_port: Option<String>,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct SerialMonitorState {
+    pub lines: Vec<String>,
+    pub dropped_lines: u64,
+    pub parse_enabled: bool,
+    pub parsed_lines: Vec<String>,
+    pub dropped_parsed_lines: u64,
 }

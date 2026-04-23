@@ -227,6 +227,213 @@ pub fn encode_hilink_command(
     .map_err(|error| error.label().to_string())
 }
 
+pub fn parse_hilink_frames_for_display(bytes: &[u8], direction: &str) -> Vec<String> {
+    let mut summaries = Vec::new();
+    let mut frame = Vec::new();
+
+    for &byte in bytes {
+        frame.push(byte);
+        if byte != FRAME_DELIMITER {
+            continue;
+        }
+
+        if frame.len() > 1 {
+            summaries.push(parse_hilink_frame_for_display(&frame, direction));
+        }
+        frame.clear();
+    }
+
+    if !frame.is_empty() {
+        summaries.push(format!(
+            "{direction} partial frame: {} bytes without 0x00 delimiter",
+            frame.len()
+        ));
+    }
+
+    summaries
+}
+
+fn parse_hilink_frame_for_display(frame: &[u8], direction: &str) -> String {
+    match decode_message(
+        frame,
+        if direction == "TX" {
+            FrameDirection::Tx
+        } else {
+            FrameDirection::Rx
+        },
+    ) {
+        Ok(message) => format_hilink_message_summary(direction, &message),
+        Err(error) => format!(
+            "{direction} parse error: {} ({} bytes)",
+            error.label(),
+            frame.len()
+        ),
+    }
+}
+
+fn format_hilink_message_summary(direction: &str, message: &HilinkMessage) -> String {
+    let header = &message.header;
+    let details = match &message.payload {
+        HilinkPayload::Empty => "payload=empty".to_string(),
+        HilinkPayload::Ack(payload) => format!(
+            "acked_seq={} acked_msg={} status={}",
+            payload.acked_seq,
+            msg_type_label(payload.acked_msg_type),
+            payload.status
+        ),
+        HilinkPayload::Nack(payload) => format!(
+            "rejected_seq={} rejected_msg={} reason={}",
+            payload.rejected_seq,
+            msg_type_label(payload.rejected_msg_type),
+            payload.reason
+        ),
+        HilinkPayload::HilResponseFrame(payload) => format!(
+            "tick={} time={}us state={} flags={} motors=[{}, {}, {}, {}]",
+            payload.stamp.sim_tick,
+            payload.stamp.sim_time_us,
+            payload.system_state,
+            response_flags(payload.flags),
+            payload.motor_cmd[0],
+            payload.motor_cmd[1],
+            payload.motor_cmd[2],
+            payload.motor_cmd[3]
+        ),
+        HilinkPayload::Heartbeat(payload) => format!(
+            "tick={} time={}us state={} flags={}",
+            payload.stamp.sim_tick,
+            payload.stamp.sim_time_us,
+            payload.system_state,
+            response_flags(payload.flags)
+        ),
+        HilinkPayload::HilSensorFrame(payload) => format!(
+            "tick={} time={}us valid={} accel=[{}, {}, {}] gyro=[{}, {}, {}] gps=({}, {}, {})",
+            payload.stamp.sim_tick,
+            payload.stamp.sim_time_us,
+            valid_flags(payload.valid_flags),
+            fmt_f32(payload.accel_mps2[0]),
+            fmt_f32(payload.accel_mps2[1]),
+            fmt_f32(payload.accel_mps2[2]),
+            fmt_f32(payload.gyro_rps[0]),
+            fmt_f32(payload.gyro_rps[1]),
+            fmt_f32(payload.gyro_rps[2]),
+            fmt_f64(payload.lat_deg),
+            fmt_f64(payload.lon_deg),
+            fmt_f32(payload.alt_msl_m)
+        ),
+        HilinkPayload::MotorState(payload) => format!(
+            "tick={} time={}us motors=[{}, {}, {}, {}]",
+            payload.stamp.sim_tick,
+            payload.stamp.sim_time_us,
+            payload.motor_cmd[0],
+            payload.motor_cmd[1],
+            payload.motor_cmd[2],
+            payload.motor_cmd[3]
+        ),
+        HilinkPayload::GlobalWaypoint(payload) => format!(
+            "ref_tick={} ref_time={}us lat={} lon={} alt={} yaw={}",
+            payload.ref_stamp.sim_tick,
+            payload.ref_stamp.sim_time_us,
+            fmt_f64(payload.lat_deg),
+            fmt_f64(payload.lon_deg),
+            fmt_f32(payload.alt_msl_m),
+            fmt_f32(payload.yaw_deg)
+        ),
+        HilinkPayload::CvWaypoint(payload) => format!(
+            "ref_tick={} dir=[{}, {}, {}] confidence={}",
+            payload.ref_stamp.sim_tick,
+            fmt_f32(payload.dir_body[0]),
+            fmt_f32(payload.dir_body[1]),
+            fmt_f32(payload.dir_body[2]),
+            fmt_f32(payload.confidence)
+        ),
+        HilinkPayload::TofWaypoint(payload) => format!(
+            "ref_tick={} distance={}m bearing={}deg elevation={}deg",
+            payload.ref_stamp.sim_tick,
+            fmt_f32(payload.distance_m),
+            fmt_f32(payload.bearing_deg),
+            fmt_f32(payload.elevation_deg)
+        ),
+        HilinkPayload::Imu(payload) => format!(
+            "tick={} accel=[{}, {}, {}] gyro=[{}, {}, {}]",
+            payload.stamp.sim_tick,
+            fmt_f32(payload.accel_mps2[0]),
+            fmt_f32(payload.accel_mps2[1]),
+            fmt_f32(payload.accel_mps2[2]),
+            fmt_f32(payload.gyro_rps[0]),
+            fmt_f32(payload.gyro_rps[1]),
+            fmt_f32(payload.gyro_rps[2])
+        ),
+        HilinkPayload::Mag(payload) => format!(
+            "tick={} mag=[{}, {}, {}]",
+            payload.stamp.sim_tick,
+            fmt_f32(payload.mag_ut[0]),
+            fmt_f32(payload.mag_ut[1]),
+            fmt_f32(payload.mag_ut[2])
+        ),
+        HilinkPayload::Baro(payload) => format!(
+            "tick={} pressure={}Pa altitude={}m temp={}C",
+            payload.stamp.sim_tick,
+            fmt_f32(payload.pressure_pa),
+            fmt_f32(payload.altitude_m),
+            fmt_f32(payload.temperature_c)
+        ),
+        HilinkPayload::Gps(payload) => format!(
+            "tick={} lat={} lon={} alt={}m vel=[{}, {}, {}] sats={} fix={}",
+            payload.stamp.sim_tick,
+            fmt_f64(payload.lat_deg),
+            fmt_f64(payload.lon_deg),
+            fmt_f32(payload.alt_msl_m),
+            fmt_f32(payload.vel_ned_mps[0]),
+            fmt_f32(payload.vel_ned_mps[1]),
+            fmt_f32(payload.vel_ned_mps[2]),
+            payload.sats,
+            sats_label(payload.fix_type)
+        ),
+        HilinkPayload::EstimatorState(payload) => format!(
+            "tick={} pos=[{}, {}, {}] vel=[{}, {}, {}] quat=[{}, {}, {}, {}]",
+            payload.stamp.sim_tick,
+            fmt_f32(payload.position_ned_m[0]),
+            fmt_f32(payload.position_ned_m[1]),
+            fmt_f32(payload.position_ned_m[2]),
+            fmt_f32(payload.velocity_ned_mps[0]),
+            fmt_f32(payload.velocity_ned_mps[1]),
+            fmt_f32(payload.velocity_ned_mps[2]),
+            fmt_f32(payload.attitude_quat[0]),
+            fmt_f32(payload.attitude_quat[1]),
+            fmt_f32(payload.attitude_quat[2]),
+            fmt_f32(payload.attitude_quat[3])
+        ),
+        HilinkPayload::SystemState(payload) => format!(
+            "tick={} state={} flags={} battery={}V",
+            payload.stamp.sim_tick,
+            payload.system_state,
+            response_flags(payload.flags),
+            fmt_f32(payload.battery_voltage_v)
+        ),
+        HilinkPayload::TelemetrySnapshot(payload) => format!(
+            "tick={} state={} flags={} pos=[{}, {}, {}] battery={}V",
+            payload.stamp.sim_tick,
+            payload.system_state,
+            response_flags(payload.flags),
+            fmt_f32(payload.position_ned_m[0]),
+            fmt_f32(payload.position_ned_m[1]),
+            fmt_f32(payload.position_ned_m[2]),
+            fmt_f32(payload.battery_voltage_v)
+        ),
+        HilinkPayload::Raw(bytes) => format!("raw_payload={} bytes", bytes.len()),
+    };
+
+    format!(
+        "{direction} {} seq={} send={}ms len={} flags={} {}",
+        header.msg_type.label(),
+        header.seq,
+        header.send_time_ms,
+        header.payload_len,
+        flag_bits(header.flags),
+        details
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameDirection {
     Rx,

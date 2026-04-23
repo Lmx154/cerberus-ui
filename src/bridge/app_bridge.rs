@@ -1,19 +1,32 @@
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::backend::{
     CvWaypointCommand, GlobalWaypointCommand, HilSensorFrameCommand, HilinkCommand,
     HilinkParserService, TimeService, TofWaypointCommand, UartPortInfo, UartService,
-    encode_hilink_command,
+    encode_hilink_command, parse_hilink_frames_for_display,
 };
 
 use super::AppState;
 use super::gazebo_bridge_client::GazeboBridgeClient;
+
+const SERIAL_MONITOR_MAX_LINES: usize = 600;
+const SERIAL_MONITOR_BYTES_PER_LINE: usize = 24;
+const SERIAL_PARSE_MAX_LINES: usize = 600;
 
 pub struct AppBridge {
     time_service: TimeService,
     uart_service: UartService,
     hilink_parser: HilinkParserService,
     hilink_tx_seq: u16,
+    serial_monitor_lines: VecDeque<String>,
+    serial_monitor_dropped_lines: u64,
+    serial_parse_enabled: bool,
+    serial_parse_lines: VecDeque<String>,
+    serial_parse_rx_buffer: Vec<u8>,
+    serial_parse_tx_buffer: Vec<u8>,
+    serial_parse_dropped_lines: u64,
     state: AppState,
     app_started_at: Instant,
     last_refresh: Instant,
@@ -36,11 +49,19 @@ impl AppBridge {
             uart_service,
             hilink_parser,
             hilink_tx_seq: 0,
+            serial_monitor_lines: VecDeque::new(),
+            serial_monitor_dropped_lines: 0,
+            serial_parse_enabled: false,
+            serial_parse_lines: VecDeque::new(),
+            serial_parse_rx_buffer: Vec::new(),
+            serial_parse_tx_buffer: Vec::new(),
+            serial_parse_dropped_lines: 0,
             state: AppState {
                 current_time,
                 gazebo_bridge: gazebo_client.stats(),
                 uart,
                 hilink,
+                serial_monitor: Default::default(),
             },
             app_started_at: Instant::now(),
             last_refresh: Instant::now(),
@@ -120,6 +141,7 @@ impl AppBridge {
         let result = self.uart_service.write_all(&encoded);
 
         if result.is_ok() {
+            self.append_serial_monitor_bytes("TX", &encoded);
             self.hilink_parser.push_tx_bytes(&encoded);
         }
 
@@ -262,9 +284,27 @@ impl AppBridge {
         })
     }
 
+    pub fn clear_serial_monitor(&mut self) {
+        self.serial_monitor_lines.clear();
+        self.serial_monitor_dropped_lines = 0;
+        self.clear_serial_parse_output();
+        self.refresh_serial_monitor_state();
+    }
+
+    pub fn set_serial_monitor_parse_enabled(&mut self, enabled: bool) {
+        if self.serial_parse_enabled == enabled {
+            return;
+        }
+
+        self.serial_parse_enabled = enabled;
+        self.clear_serial_parse_output();
+        self.refresh_serial_monitor_state();
+    }
+
     fn refresh_uart_state(&mut self) {
         self.state.uart = Self::uart_state_from(&self.uart_service);
         self.state.hilink = self.hilink_parser.telemetry();
+        self.refresh_serial_monitor_state();
     }
 
     fn poll_uart_hilink(&mut self) {
@@ -274,12 +314,77 @@ impl AppBridge {
 
         match self.uart_service.read_available() {
             Ok(bytes) if !bytes.is_empty() => {
+                self.append_serial_monitor_bytes("RX", &bytes);
                 self.hilink_parser.push_rx_bytes(&bytes);
                 self.forward_hilink_actuators_to_gazebo();
             }
             Ok(_) => {}
             Err(error) => eprintln!("failed to poll UART HILink bytes: {error}"),
         }
+    }
+
+    fn append_serial_monitor_bytes(&mut self, direction: &str, bytes: &[u8]) {
+        let elapsed_ms = self.app_started_at.elapsed().as_millis();
+
+        for (offset, chunk) in bytes.chunks(SERIAL_MONITOR_BYTES_PER_LINE).enumerate() {
+            let byte_offset = offset * SERIAL_MONITOR_BYTES_PER_LINE;
+            let line = format_serial_monitor_line(direction, elapsed_ms, byte_offset, chunk);
+            self.serial_monitor_lines.push_back(line);
+
+            if self.serial_monitor_lines.len() > SERIAL_MONITOR_MAX_LINES {
+                self.serial_monitor_lines.pop_front();
+                self.serial_monitor_dropped_lines =
+                    self.serial_monitor_dropped_lines.saturating_add(1);
+            }
+        }
+
+        if self.serial_parse_enabled {
+            self.append_serial_parse_bytes(direction, bytes);
+        }
+    }
+
+    fn refresh_serial_monitor_state(&mut self) {
+        self.state.serial_monitor = super::app_state::SerialMonitorState {
+            lines: self.serial_monitor_lines.iter().cloned().collect(),
+            dropped_lines: self.serial_monitor_dropped_lines,
+            parse_enabled: self.serial_parse_enabled,
+            parsed_lines: self.serial_parse_lines.iter().cloned().collect(),
+            dropped_parsed_lines: self.serial_parse_dropped_lines,
+        };
+    }
+
+    fn append_serial_parse_bytes(&mut self, direction: &str, bytes: &[u8]) {
+        let parse_buffer = match direction {
+            "RX" => &mut self.serial_parse_rx_buffer,
+            "TX" => &mut self.serial_parse_tx_buffer,
+            _ => return,
+        };
+
+        let mut summaries = Vec::new();
+        for &byte in bytes {
+            parse_buffer.push(byte);
+            if byte == 0x00 {
+                if parse_buffer.len() > 1 {
+                    summaries.extend(parse_hilink_frames_for_display(parse_buffer, direction));
+                }
+                parse_buffer.clear();
+            }
+        }
+
+        for summary in summaries {
+            self.serial_parse_lines.push_back(summary);
+            if self.serial_parse_lines.len() > SERIAL_PARSE_MAX_LINES {
+                self.serial_parse_lines.pop_front();
+                self.serial_parse_dropped_lines = self.serial_parse_dropped_lines.saturating_add(1);
+            }
+        }
+    }
+
+    fn clear_serial_parse_output(&mut self) {
+        self.serial_parse_lines.clear();
+        self.serial_parse_rx_buffer.clear();
+        self.serial_parse_tx_buffer.clear();
+        self.serial_parse_dropped_lines = 0;
     }
 
     fn forward_hilink_actuators_to_gazebo(&mut self) {
@@ -301,4 +406,29 @@ impl AppBridge {
             last_error: uart_service.last_error().map(ToString::to_string),
         }
     }
+}
+
+fn format_serial_monitor_line(
+    direction: &str,
+    elapsed_ms: u128,
+    byte_offset: usize,
+    bytes: &[u8],
+) -> String {
+    let mut hex = String::new();
+    let mut ascii = String::new();
+
+    for byte in bytes {
+        let _ = write!(hex, "{byte:02X} ");
+        ascii.push(if byte.is_ascii_graphic() || *byte == b' ' {
+            char::from(*byte)
+        } else {
+            '.'
+        });
+    }
+
+    format!(
+        "{direction} +{elapsed_ms:>8}ms @{byte_offset:04X} {:>2} bytes  {:<72} |{ascii}|",
+        bytes.len(),
+        hex
+    )
 }

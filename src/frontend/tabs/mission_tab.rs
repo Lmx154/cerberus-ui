@@ -186,6 +186,9 @@ impl MissionTab {
         self.render_primary_display(ui);
         ui.add_space(10.0);
 
+        self.render_serial_monitor(ui, state, bridge);
+        ui.add_space(10.0);
+
         self.render_command_section(ui, state, bridge);
         ui.add_space(10.0);
 
@@ -228,6 +231,74 @@ impl MissionTab {
         if let Some(error) = &state.hilink.last_error {
             ui.colored_label(egui::Color32::LIGHT_RED, format!("HILink parser: {error}"));
         }
+    }
+
+    fn render_serial_monitor(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        bridge: &mut AppBridge,
+    ) {
+        egui::CollapsingHeader::new("Serial Monitor")
+            .id_salt("mission_serial_monitor")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut parse_enabled = state.serial_monitor.parse_enabled;
+
+                    ui.label("Parse");
+                    if live_parse_switch(ui, &mut parse_enabled).changed() {
+                        bridge.set_serial_monitor_parse_enabled(parse_enabled);
+                    }
+
+                    ui.separator();
+                    ui.label(if state.serial_monitor.parse_enabled {
+                        format!("{} parsed", state.serial_monitor.parsed_lines.len())
+                    } else {
+                        format!("{} raw lines", state.serial_monitor.lines.len())
+                    });
+                    ui.separator();
+                    ui.label(if state.serial_monitor.parse_enabled {
+                        format!("{} dropped", state.serial_monitor.dropped_parsed_lines)
+                    } else {
+                        format!("{} dropped", state.serial_monitor.dropped_lines)
+                    });
+                    ui.separator();
+                    ui.label(if state.serial_monitor.parse_enabled {
+                        "Live parsed HILink frames"
+                    } else {
+                        "RX/TX raw UART bytes"
+                    });
+                    if ui.button("Clear").clicked() {
+                        bridge.clear_serial_monitor();
+                    }
+                });
+
+                egui::Frame::canvas(ui.style()).show(ui, |ui| {
+                    ui.set_min_size(egui::vec2(ui.available_width(), 180.0));
+                    egui::ScrollArea::vertical()
+                        .id_salt("mission_serial_monitor_scroll")
+                        .stick_to_bottom(true)
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            if state.serial_monitor.parse_enabled {
+                                if state.serial_monitor.parsed_lines.is_empty() {
+                                    ui.monospace("Waiting for complete HILink frames...");
+                                } else {
+                                    for line in &state.serial_monitor.parsed_lines {
+                                        ui.monospace(line);
+                                    }
+                                }
+                            } else if state.serial_monitor.lines.is_empty() {
+                                ui.monospace("Waiting for UART bytes...");
+                            } else {
+                                for line in &state.serial_monitor.lines {
+                                    ui.monospace(line);
+                                }
+                            }
+                        });
+                });
+            });
     }
 
     fn render_command_section(
@@ -643,6 +714,47 @@ fn command_status(label: &str, result: Result<(), String>) -> String {
         Ok(()) => format!("Sent {label}"),
         Err(error) => format!("Failed to send {label}: {error}"),
     }
+}
+
+fn live_parse_switch(ui: &mut egui::Ui, enabled: &mut bool) -> egui::Response {
+    let desired_size = egui::vec2(42.0, 22.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+
+    if response.clicked() {
+        *enabled = !*enabled;
+        response.mark_changed();
+    }
+
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, *enabled);
+        let radius = rect.height() * 0.5;
+        let knob_radius = radius - 3.0;
+        let knob_x = if *enabled {
+            rect.right() - radius
+        } else {
+            rect.left() + radius
+        };
+        let fill = if *enabled {
+            ui.visuals().selection.bg_fill
+        } else {
+            visuals.bg_fill
+        };
+
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().circle_filled(
+            egui::pos2(knob_x, rect.center().y),
+            knob_radius,
+            visuals.fg_stroke.color,
+        );
+    }
+
+    response.on_hover_text("Enable live HILink parsing")
 }
 
 fn render_global_waypoint_form(ui: &mut egui::Ui, form: &mut GlobalWaypointForm) {
