@@ -2,8 +2,9 @@ use eframe::egui;
 
 use crate::bridge::AppState;
 
+use super::tabs::mission_tab::MissionTab;
 use super::tabs::settings_tab::GlobalTheme;
-use super::tabs::{data_tab, debug_tab, hil_tab, mission_tab, settings_tab};
+use super::tabs::{data_tab, debug_tab, hil_tab, settings_tab};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FrontendTab {
@@ -17,6 +18,7 @@ enum FrontendTab {
 pub struct FrontendView {
     active_tab: FrontendTab,
     theme: GlobalTheme,
+    mission_tab: MissionTab,
 }
 
 impl FrontendView {
@@ -24,6 +26,7 @@ impl FrontendView {
         Self {
             active_tab: FrontendTab::Mission,
             theme: GlobalTheme::Dark,
+            mission_tab: MissionTab::new(),
         }
     }
 
@@ -40,12 +43,16 @@ impl FrontendView {
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
-            FrontendTab::Settings => settings_tab::render(ui, &mut self.theme),
-            FrontendTab::Debug => debug_tab::render(ui, state),
-            FrontendTab::Mission => mission_tab::render(ui),
-            FrontendTab::Hil => hil_tab::render(ui),
-            FrontendTab::Data => data_tab::render(ui),
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| match self.active_tab {
+                    FrontendTab::Settings => settings_tab::render(ui, &mut self.theme),
+                    FrontendTab::Debug => debug_tab::render(ui, state),
+                    FrontendTab::Mission => self.mission_tab.render(ui),
+                    FrontendTab::Hil => hil_tab::render(ui),
+                    FrontendTab::Data => data_tab::render(ui),
+                });
         });
     }
 

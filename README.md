@@ -75,6 +75,11 @@ On Linux, the executable will be generated at:
 target/release/cerberus
 ```
 
+From project root, run:
+```bash
+./target/release/cerberus
+```
+
 ## Notes
 
 - `mod.rs` files are used only for module wiring and re-exports.
