@@ -3,6 +3,229 @@ const HEADER_LEN: usize = 12;
 const CRC_LEN: usize = 2;
 const FRAME_DELIMITER: u8 = 0;
 const MAX_FRAME_LEN: usize = 512;
+const HEADER_FLAG_REQUEST_ACK: u8 = 1 << 0;
+
+#[derive(Clone, Debug)]
+pub enum HilinkCommand {
+    Ping,
+    Arm,
+    Disarm,
+    Rtl,
+    ControlWaypoint(GlobalWaypointCommand),
+    MissionWaypoint(GlobalWaypointCommand),
+    CvWaypoint(CvWaypointCommand),
+    TofWaypoint(TofWaypointCommand),
+    HilSensorFrame(HilSensorFrameCommand),
+}
+
+impl HilinkCommand {
+    fn msg_type(&self) -> u8 {
+        match self {
+            Self::Ping => 1,
+            Self::HilSensorFrame(_) => 10,
+            Self::Arm => 40,
+            Self::Disarm => 41,
+            Self::ControlWaypoint(_) => 42,
+            Self::CvWaypoint(_) => 43,
+            Self::TofWaypoint(_) => 44,
+            Self::MissionWaypoint(_) => 45,
+            Self::Rtl => 46,
+        }
+    }
+
+    fn flags(&self) -> u8 {
+        match self {
+            Self::Ping | Self::HilSensorFrame(_) => 0,
+            Self::Arm
+            | Self::Disarm
+            | Self::Rtl
+            | Self::ControlWaypoint(_)
+            | Self::MissionWaypoint(_)
+            | Self::CvWaypoint(_)
+            | Self::TofWaypoint(_) => HEADER_FLAG_REQUEST_ACK,
+        }
+    }
+
+    fn payload(&self) -> Vec<u8> {
+        match self {
+            Self::Ping | Self::Arm | Self::Disarm | Self::Rtl => Vec::new(),
+            Self::ControlWaypoint(command) | Self::MissionWaypoint(command) => {
+                let mut payload = Vec::with_capacity(40);
+                push_stamp(&mut payload, command.ref_sim_tick, command.ref_sim_time_us);
+                push_f64(&mut payload, command.lat_deg);
+                push_f64(&mut payload, command.lon_deg);
+                push_f32(&mut payload, command.alt_msl_m);
+                push_f32(&mut payload, command.yaw_deg);
+                payload
+            }
+            Self::CvWaypoint(command) => {
+                let mut payload = Vec::with_capacity(32);
+                push_stamp(&mut payload, command.ref_sim_tick, command.ref_sim_time_us);
+                push_f32x3(&mut payload, command.dir_body);
+                push_f32(&mut payload, command.confidence);
+                payload
+            }
+            Self::TofWaypoint(command) => {
+                let mut payload = Vec::with_capacity(28);
+                push_stamp(&mut payload, command.ref_sim_tick, command.ref_sim_time_us);
+                push_f32(&mut payload, command.distance_m);
+                push_f32(&mut payload, command.bearing_deg);
+                push_f32(&mut payload, command.elevation_deg);
+                payload
+            }
+            Self::HilSensorFrame(frame) => {
+                let mut payload = Vec::with_capacity(115);
+                push_stamp(&mut payload, frame.sim_tick, frame.sim_time_us);
+                push_u32(&mut payload, frame.valid_flags);
+                push_f32x3(&mut payload, frame.accel_mps2);
+                push_f32x3(&mut payload, frame.gyro_rps);
+                push_f32x3(&mut payload, frame.mag_ut);
+                push_f32(&mut payload, frame.pressure_pa);
+                push_f32(&mut payload, frame.baro_altitude_m);
+                push_f32(&mut payload, frame.temperature_c);
+                push_f64(&mut payload, frame.lat_deg);
+                push_f64(&mut payload, frame.lon_deg);
+                push_f32(&mut payload, frame.alt_msl_m);
+                push_f32x3(&mut payload, frame.vel_ned_mps);
+                payload.push(frame.sats);
+                payload.push(frame.fix_type);
+                payload.extend([0, 0, 0]);
+                push_f32(&mut payload, frame.battery_voltage_v);
+                payload.extend(frame.rssi_dbm.to_le_bytes());
+                payload.extend(frame.snr_db_x100.to_le_bytes());
+                payload.extend(frame.loss_pct_x100.to_le_bytes());
+                payload
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GlobalWaypointCommand {
+    pub ref_sim_tick: u64,
+    pub ref_sim_time_us: u64,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_msl_m: f32,
+    pub yaw_deg: f32,
+}
+
+impl Default for GlobalWaypointCommand {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            lat_deg: 30.2672,
+            lon_deg: -97.7431,
+            alt_msl_m: 171.0,
+            yaw_deg: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CvWaypointCommand {
+    pub ref_sim_tick: u64,
+    pub ref_sim_time_us: u64,
+    pub dir_body: [f32; 3],
+    pub confidence: f32,
+}
+
+impl Default for CvWaypointCommand {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            dir_body: [1.0, 0.0, 0.0],
+            confidence: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TofWaypointCommand {
+    pub ref_sim_tick: u64,
+    pub ref_sim_time_us: u64,
+    pub distance_m: f32,
+    pub bearing_deg: f32,
+    pub elevation_deg: f32,
+}
+
+impl Default for TofWaypointCommand {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            distance_m: 1.0,
+            bearing_deg: 0.0,
+            elevation_deg: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct HilSensorFrameCommand {
+    pub sim_tick: u64,
+    pub sim_time_us: u64,
+    pub valid_flags: u32,
+    pub accel_mps2: [f32; 3],
+    pub gyro_rps: [f32; 3],
+    pub mag_ut: [f32; 3],
+    pub pressure_pa: f32,
+    pub baro_altitude_m: f32,
+    pub temperature_c: f32,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub alt_msl_m: f32,
+    pub vel_ned_mps: [f32; 3],
+    pub sats: u8,
+    pub fix_type: u8,
+    pub battery_voltage_v: f32,
+    pub rssi_dbm: i16,
+    pub snr_db_x100: i16,
+    pub loss_pct_x100: u16,
+}
+
+impl Default for HilSensorFrameCommand {
+    fn default() -> Self {
+        Self {
+            sim_tick: 1,
+            sim_time_us: 20_000,
+            valid_flags: (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
+            accel_mps2: [0.0, 0.0, -9.81],
+            gyro_rps: [0.0, 0.0, 0.0],
+            mag_ut: [0.0, 0.0, 0.0],
+            pressure_pa: 101_325.0,
+            baro_altitude_m: 171.0,
+            temperature_c: 25.0,
+            lat_deg: 30.2672,
+            lon_deg: -97.7431,
+            alt_msl_m: 171.0,
+            vel_ned_mps: [0.0, 0.0, 0.0],
+            sats: 12,
+            fix_type: 3,
+            battery_voltage_v: 16.2,
+            rssi_dbm: -48,
+            snr_db_x100: 1150,
+            loss_pct_x100: 0,
+        }
+    }
+}
+
+pub fn encode_hilink_command(
+    command: &HilinkCommand,
+    seq: u16,
+    send_time_ms: u32,
+) -> Result<Vec<u8>, String> {
+    encode_packet(
+        command.msg_type(),
+        command.flags(),
+        seq,
+        send_time_ms,
+        &command.payload(),
+    )
+    .map_err(|error| error.label().to_string())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameDirection {
@@ -26,6 +249,7 @@ pub struct HilinkParserService {
     #[allow(dead_code)]
     tx_frame: Vec<u8>,
     telemetry: HilinkTelemetryState,
+    pending_actuator_commands: Vec<HilinkActuatorCommand>,
 }
 
 impl HilinkParserService {
@@ -39,6 +263,7 @@ impl HilinkParserService {
             FrameDirection::Rx,
             &mut self.rx_frame,
             &mut self.telemetry,
+            &mut self.pending_actuator_commands,
         );
     }
 
@@ -49,6 +274,7 @@ impl HilinkParserService {
             FrameDirection::Tx,
             &mut self.tx_frame,
             &mut self.telemetry,
+            &mut self.pending_actuator_commands,
         );
     }
 
@@ -56,11 +282,16 @@ impl HilinkParserService {
         self.telemetry.clone()
     }
 
+    pub fn drain_actuator_commands(&mut self) -> Vec<HilinkActuatorCommand> {
+        self.pending_actuator_commands.drain(..).collect()
+    }
+
     fn push_bytes(
         bytes: &[u8],
         direction: FrameDirection,
         frame: &mut Vec<u8>,
         telemetry: &mut HilinkTelemetryState,
+        pending_actuator_commands: &mut Vec<HilinkActuatorCommand>,
     ) {
         for &byte in bytes {
             frame.push(byte);
@@ -81,12 +312,22 @@ impl HilinkParserService {
             }
 
             match decode_message(frame, direction) {
-                Ok(message) => telemetry.apply_message(message),
+                Ok(message) => {
+                    if let Some(command) = telemetry.apply_message(message) {
+                        pending_actuator_commands.push(command);
+                    }
+                }
                 Err(error) => telemetry.record_error(error.label()),
             }
             frame.clear();
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HilinkActuatorCommand {
+    pub sim_tick: u64,
+    pub motor_cmd: [u16; 4],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,7 +341,7 @@ pub struct HilinkTelemetryState {
 }
 
 impl HilinkTelemetryState {
-    fn apply_message(&mut self, message: HilinkMessage) {
+    fn apply_message(&mut self, message: HilinkMessage) -> Option<HilinkActuatorCommand> {
         match message.direction {
             FrameDirection::Rx => self.rx_frames += 1,
             FrameDirection::Tx => self.tx_frames += 1,
@@ -145,6 +386,7 @@ impl HilinkTelemetryState {
         self.upsert("Protocol", "TX_FRAMES", self.tx_frames, "frames");
         self.upsert("Protocol", "PARSE_ERRORS", self.parse_errors, "errors");
 
+        let mut actuator_command = None;
         match message.payload {
             HilinkPayload::Empty => {}
             HilinkPayload::Ack(payload) => {
@@ -276,6 +518,12 @@ impl HilinkTelemetryState {
                 );
                 self.apply_quat(payload.attitude_quat);
                 self.apply_motors(payload.motor_cmd);
+                if message.direction == FrameDirection::Rx {
+                    actuator_command = Some(HilinkActuatorCommand {
+                        sim_tick: payload.stamp.sim_tick,
+                        motor_cmd: payload.motor_cmd,
+                    });
+                }
             }
             HilinkPayload::Heartbeat(payload) => {
                 self.apply_stamp(payload.stamp);
@@ -348,6 +596,8 @@ impl HilinkTelemetryState {
                 self.upsert("Protocol", "LAST_RAW_PAYLOAD_BYTES", bytes.len(), "bytes");
             }
         }
+
+        actuator_command
     }
 
     fn record_error(&mut self, error: &str) {
@@ -1039,6 +1289,65 @@ fn decode_payload(msg_type: MsgType, input: &[u8]) -> Result<HilinkPayload, Pars
     }
 }
 
+fn encode_packet(
+    msg_type: u8,
+    flags: u8,
+    seq: u16,
+    send_time_ms: u32,
+    payload: &[u8],
+) -> Result<Vec<u8>, ParseError> {
+    if payload.len() > u16::MAX as usize {
+        return Err(ParseError::InvalidPayloadLength);
+    }
+
+    let mut raw = Vec::with_capacity(HEADER_LEN + payload.len() + CRC_LEN);
+    raw.push(PROTOCOL_VERSION);
+    raw.push(msg_type);
+    raw.push(flags);
+    raw.push(0);
+    raw.extend(seq.to_le_bytes());
+    raw.extend(send_time_ms.to_le_bytes());
+    raw.extend((payload.len() as u16).to_le_bytes());
+    raw.extend(payload);
+
+    let crc = crc16_ccitt_false(&raw);
+    raw.extend(crc.to_le_bytes());
+
+    let mut encoded = Vec::with_capacity(raw.len() + (raw.len() / 254) + 2);
+    cobs_encode(&raw, &mut encoded);
+    encoded.push(FRAME_DELIMITER);
+    Ok(encoded)
+}
+
+fn cobs_encode(input: &[u8], out: &mut Vec<u8>) {
+    out.clear();
+    out.push(0);
+
+    let mut code_index = 0;
+    let mut code = 1u8;
+
+    for &byte in input {
+        if byte == 0 {
+            out[code_index] = code;
+            code_index = out.len();
+            out.push(0);
+            code = 1;
+        } else {
+            out.push(byte);
+            code += 1;
+
+            if code == 0xFF {
+                out[code_index] = code;
+                code_index = out.len();
+                out.push(0);
+                code = 1;
+            }
+        }
+    }
+
+    out[code_index] = code;
+}
+
 fn cobs_decode(input: &[u8], out: &mut [u8]) -> Result<usize, ParseError> {
     let mut read_index = 0;
     let mut write_index = 0;
@@ -1073,6 +1382,29 @@ fn cobs_decode(input: &[u8], out: &mut [u8]) -> Result<usize, ParseError> {
     }
 
     Ok(write_index)
+}
+
+fn push_stamp(out: &mut Vec<u8>, sim_tick: u64, sim_time_us: u64) {
+    out.extend(sim_tick.to_le_bytes());
+    out.extend(sim_time_us.to_le_bytes());
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend(value.to_le_bytes());
+}
+
+fn push_f32(out: &mut Vec<u8>, value: f32) {
+    out.extend(value.to_bits().to_le_bytes());
+}
+
+fn push_f64(out: &mut Vec<u8>, value: f64) {
+    out.extend(value.to_bits().to_le_bytes());
+}
+
+fn push_f32x3(out: &mut Vec<u8>, values: [f32; 3]) {
+    for value in values {
+        push_f32(out, value);
+    }
 }
 
 fn crc16_ccitt_false(bytes: &[u8]) -> u16 {
@@ -1316,6 +1648,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn encodes_zero_length_arm_command() {
+        let encoded = encode_hilink_command(&HilinkCommand::Arm, 12, 3456).unwrap();
+        let message = decode_message(&encoded, FrameDirection::Tx).unwrap();
+
+        assert_eq!(message.header.msg_type, MsgType::Arm);
+        assert_eq!(message.header.flags, HEADER_FLAG_REQUEST_ACK);
+        assert_eq!(message.header.seq, 12);
+        assert_eq!(message.header.send_time_ms, 3456);
+        assert_eq!(message.header.payload_len, 0);
+        assert!(matches!(message.payload, HilinkPayload::Empty));
+    }
+
+    #[test]
+    fn encodes_mission_waypoint_command() {
+        let command = HilinkCommand::MissionWaypoint(GlobalWaypointCommand {
+            ref_sim_tick: 10,
+            ref_sim_time_us: 20_000,
+            lat_deg: 30.2672,
+            lon_deg: -97.7431,
+            alt_msl_m: 171.0,
+            yaw_deg: 45.0,
+        });
+        let encoded = encode_hilink_command(&command, 13, 3457).unwrap();
+        let message = decode_message(&encoded, FrameDirection::Tx).unwrap();
+
+        assert_eq!(message.header.msg_type, MsgType::MissionWaypoint);
+        assert_eq!(message.header.flags, HEADER_FLAG_REQUEST_ACK);
+        assert_eq!(message.header.payload_len, 40);
+        let HilinkPayload::GlobalWaypoint(payload) = message.payload else {
+            panic!("expected waypoint payload");
+        };
+        assert_eq!(payload.ref_stamp.sim_tick, 10);
+        assert_eq!(payload.ref_stamp.sim_time_us, 20_000);
+        assert_eq!(payload.yaw_deg, 45.0);
+    }
+
+    #[test]
+    fn queues_actuator_command_from_rx_hil_response_frame() {
+        let mut payload = Vec::new();
+        push_stamp(&mut payload, 42, 840_000);
+        payload.push(2);
+        payload.extend([0, 0, 0]);
+        push_u32(&mut payload, (1 << 0) | (1 << 3));
+        push_f32x3(&mut payload, [1.0, 2.0, -3.0]);
+        push_f32x3(&mut payload, [0.1, 0.2, 0.3]);
+        push_f32x4(&mut payload, [1.0, 0.0, 0.0, 0.0]);
+        for motor in [12000_u16, 12001, 12002, 12003] {
+            payload.extend(motor.to_le_bytes());
+        }
+
+        let encoded = encode_test_packet(11, 8, 1235, &payload);
+        let mut parser = HilinkParserService::new();
+        parser.push_rx_bytes(&encoded);
+
+        let commands = parser.drain_actuator_commands();
+        assert_eq!(
+            commands,
+            vec![HilinkActuatorCommand {
+                sim_tick: 42,
+                motor_cmd: [12000, 12001, 12002, 12003],
+            }]
+        );
+    }
+
     fn assert_field(
         telemetry: &HilinkTelemetryState,
         group: &str,
@@ -1399,6 +1796,12 @@ mod tests {
     }
 
     fn push_f32x3(out: &mut Vec<u8>, values: [f32; 3]) {
+        for value in values {
+            push_f32(out, value);
+        }
+    }
+
+    fn push_f32x4(out: &mut Vec<u8>, values: [f32; 4]) {
         for value in values {
             push_f32(out, value);
         }

@@ -132,6 +132,23 @@ impl GazeboBridgeClient {
         Ok(())
     }
 
+    pub fn send_hil_actuator_command(
+        &mut self,
+        sequence: u64,
+        motor_cmd: [u16; 4],
+    ) -> Result<(), String> {
+        let motors = motor_cmd.map(|motor| motor as f32);
+        let payload = format!(
+            "ACTUATOR seq={} m0={:.3} m1={:.3} m2={:.3} m3={:.3}\n",
+            sequence, motors[0], motors[1], motors[2], motors[3]
+        );
+
+        self.write_raw(payload.as_bytes())?;
+        self.stats.actuator_frames_sent = self.stats.actuator_frames_sent.saturating_add(1);
+        self.stats.last_error = None;
+        Ok(())
+    }
+
     fn write_raw(&mut self, bytes: &[u8]) -> Result<(), String> {
         let mut should_disconnect = false;
         let result = {

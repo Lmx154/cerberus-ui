@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::bridge::AppState;
+use crate::bridge::{AppBridge, AppState};
 
 const DISPLAY_SELECTOR_COUNT: usize = 3;
 const SELECTOR_COLUMN_WIDTH: f32 = 240.0;
@@ -21,10 +21,144 @@ struct TelemetryField {
     value: String,
 }
 
+struct MissionCommandForm {
+    control_waypoint: GlobalWaypointForm,
+    mission_waypoint: GlobalWaypointForm,
+    cv_waypoint: CvWaypointForm,
+    tof_waypoint: TofWaypointForm,
+    sensor_frame: HilSensorFrameForm,
+}
+
+impl MissionCommandForm {
+    fn new() -> Self {
+        Self {
+            control_waypoint: GlobalWaypointForm::default(),
+            mission_waypoint: GlobalWaypointForm::default(),
+            cv_waypoint: CvWaypointForm::default(),
+            tof_waypoint: TofWaypointForm::default(),
+            sensor_frame: HilSensorFrameForm::default(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct GlobalWaypointForm {
+    ref_sim_tick: u64,
+    ref_sim_time_us: u64,
+    lat_deg: f64,
+    lon_deg: f64,
+    alt_msl_m: f32,
+    yaw_deg: f32,
+}
+
+impl Default for GlobalWaypointForm {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            lat_deg: 30.2672,
+            lon_deg: -97.7431,
+            alt_msl_m: 171.0,
+            yaw_deg: 0.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct CvWaypointForm {
+    ref_sim_tick: u64,
+    ref_sim_time_us: u64,
+    dir_body: [f32; 3],
+    confidence: f32,
+}
+
+impl Default for CvWaypointForm {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            dir_body: [1.0, 0.0, 0.0],
+            confidence: 1.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct TofWaypointForm {
+    ref_sim_tick: u64,
+    ref_sim_time_us: u64,
+    distance_m: f32,
+    bearing_deg: f32,
+    elevation_deg: f32,
+}
+
+impl Default for TofWaypointForm {
+    fn default() -> Self {
+        Self {
+            ref_sim_tick: 0,
+            ref_sim_time_us: 0,
+            distance_m: 1.0,
+            bearing_deg: 0.0,
+            elevation_deg: 0.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct HilSensorFrameForm {
+    sim_tick: u64,
+    sim_time_us: u64,
+    valid_flags: u32,
+    accel_mps2: [f32; 3],
+    gyro_rps: [f32; 3],
+    mag_ut: [f32; 3],
+    pressure_pa: f32,
+    baro_altitude_m: f32,
+    temperature_c: f32,
+    lat_deg: f64,
+    lon_deg: f64,
+    alt_msl_m: f32,
+    vel_ned_mps: [f32; 3],
+    sats: u8,
+    fix_type: u8,
+    battery_voltage_v: f32,
+    rssi_dbm: i16,
+    snr_db_x100: i16,
+    loss_pct_x100: u16,
+}
+
+impl Default for HilSensorFrameForm {
+    fn default() -> Self {
+        Self {
+            sim_tick: 1,
+            sim_time_us: 20_000,
+            valid_flags: 0x7F,
+            accel_mps2: [0.0, 0.0, -9.81],
+            gyro_rps: [0.0, 0.0, 0.0],
+            mag_ut: [0.0, 0.0, 0.0],
+            pressure_pa: 101_325.0,
+            baro_altitude_m: 171.0,
+            temperature_c: 25.0,
+            lat_deg: 30.2672,
+            lon_deg: -97.7431,
+            alt_msl_m: 171.0,
+            vel_ned_mps: [0.0, 0.0, 0.0],
+            sats: 12,
+            fix_type: 3,
+            battery_voltage_v: 16.2,
+            rssi_dbm: -48,
+            snr_db_x100: 1150,
+            loss_pct_x100: 0,
+        }
+    }
+}
+
 pub struct MissionTab {
     telemetry_fields: Vec<TelemetryField>,
     selector_indices: [[usize; DISPLAY_SELECTOR_COUNT]; 2],
     center_frame_mode: CenterFrameMode,
+    command_form: MissionCommandForm,
+    command_status: Option<String>,
 }
 
 impl MissionTab {
@@ -33,10 +167,12 @@ impl MissionTab {
             telemetry_fields: fallback_telemetry_fields(),
             selector_indices: [[0, 1, 2], [3, 4, 5]],
             center_frame_mode: CenterFrameMode::TelemetryList,
+            command_form: MissionCommandForm::new(),
+            command_status: None,
         }
     }
 
-    pub fn render(&mut self, ui: &mut egui::Ui, state: &AppState) {
+    pub fn render(&mut self, ui: &mut egui::Ui, state: &AppState, bridge: &mut AppBridge) {
         self.telemetry_fields = telemetry_fields_from_state(state);
         self.clamp_selector_indices();
 
@@ -48,6 +184,9 @@ impl MissionTab {
         ui.add_space(8.0);
 
         self.render_primary_display(ui);
+        ui.add_space(10.0);
+
+        self.render_command_section(ui, state, bridge);
         ui.add_space(10.0);
 
         egui::CollapsingHeader::new("Telemetry Fields")
@@ -89,6 +228,176 @@ impl MissionTab {
         if let Some(error) = &state.hilink.last_error {
             ui.colored_label(egui::Color32::LIGHT_RED, format!("HILink parser: {error}"));
         }
+    }
+
+    fn render_command_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        bridge: &mut AppBridge,
+    ) {
+        egui::CollapsingHeader::new("Commands")
+            .id_salt("mission_command_section")
+            .default_open(true)
+            .show(ui, |ui| {
+                let commands_enabled = state.uart.connected;
+
+                if !commands_enabled {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        "Open a UART port to send commands.",
+                    );
+                }
+
+                ui.add_enabled_ui(commands_enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Ping").clicked() {
+                            self.command_status =
+                                Some(command_status("Ping", bridge.send_hilink_ping()));
+                        }
+                        if ui.button("Arm").clicked() {
+                            self.command_status =
+                                Some(command_status("Arm", bridge.send_hilink_arm()));
+                        }
+                        if ui.button("Disarm").clicked() {
+                            self.command_status =
+                                Some(command_status("Disarm", bridge.send_hilink_disarm()));
+                        }
+                        if ui.button("RTL").clicked() {
+                            self.command_status =
+                                Some(command_status("RTL", bridge.send_hilink_rtl()));
+                        }
+                    });
+
+                    ui.add_space(8.0);
+
+                    egui::CollapsingHeader::new("Control Waypoint")
+                        .id_salt("mission_control_waypoint_command")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            render_global_waypoint_form(
+                                ui,
+                                &mut self.command_form.control_waypoint,
+                            );
+                            if ui.button("Send ControlWaypoint").clicked() {
+                                let form = self.command_form.control_waypoint.clone();
+                                self.command_status = Some(command_status(
+                                    "ControlWaypoint",
+                                    bridge.send_hilink_control_waypoint(
+                                        form.ref_sim_tick,
+                                        form.ref_sim_time_us,
+                                        form.lat_deg,
+                                        form.lon_deg,
+                                        form.alt_msl_m,
+                                        form.yaw_deg,
+                                    ),
+                                ));
+                            }
+                        });
+
+                    egui::CollapsingHeader::new("Mission Waypoint")
+                        .id_salt("mission_mission_waypoint_command")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            render_global_waypoint_form(
+                                ui,
+                                &mut self.command_form.mission_waypoint,
+                            );
+                            if ui.button("Send MissionWaypoint").clicked() {
+                                let form = self.command_form.mission_waypoint.clone();
+                                self.command_status = Some(command_status(
+                                    "MissionWaypoint",
+                                    bridge.send_hilink_mission_waypoint(
+                                        form.ref_sim_tick,
+                                        form.ref_sim_time_us,
+                                        form.lat_deg,
+                                        form.lon_deg,
+                                        form.alt_msl_m,
+                                        form.yaw_deg,
+                                    ),
+                                ));
+                            }
+                        });
+
+                    egui::CollapsingHeader::new("CV Waypoint")
+                        .id_salt("mission_cv_waypoint_command")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            render_cv_waypoint_form(ui, &mut self.command_form.cv_waypoint);
+                            if ui.button("Send CvWaypoint").clicked() {
+                                let form = self.command_form.cv_waypoint.clone();
+                                self.command_status = Some(command_status(
+                                    "CvWaypoint",
+                                    bridge.send_hilink_cv_waypoint(
+                                        form.ref_sim_tick,
+                                        form.ref_sim_time_us,
+                                        form.dir_body,
+                                        form.confidence,
+                                    ),
+                                ));
+                            }
+                        });
+
+                    egui::CollapsingHeader::new("ToF Waypoint")
+                        .id_salt("mission_tof_waypoint_command")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            render_tof_waypoint_form(ui, &mut self.command_form.tof_waypoint);
+                            if ui.button("Send TofWaypoint").clicked() {
+                                let form = self.command_form.tof_waypoint.clone();
+                                self.command_status = Some(command_status(
+                                    "TofWaypoint",
+                                    bridge.send_hilink_tof_waypoint(
+                                        form.ref_sim_tick,
+                                        form.ref_sim_time_us,
+                                        form.distance_m,
+                                        form.bearing_deg,
+                                        form.elevation_deg,
+                                    ),
+                                ));
+                            }
+                        });
+
+                    egui::CollapsingHeader::new("HIL Sensor Frame")
+                        .id_salt("mission_hil_sensor_frame_command")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            render_sensor_frame_form(ui, &mut self.command_form.sensor_frame);
+                            if ui.button("Send HilSensorFrame").clicked() {
+                                let form = self.command_form.sensor_frame.clone();
+                                self.command_status = Some(command_status(
+                                    "HilSensorFrame",
+                                    bridge.send_hilink_sensor_frame_values(
+                                        form.sim_tick,
+                                        form.sim_time_us,
+                                        form.valid_flags,
+                                        form.accel_mps2,
+                                        form.gyro_rps,
+                                        form.mag_ut,
+                                        form.pressure_pa,
+                                        form.baro_altitude_m,
+                                        form.temperature_c,
+                                        form.lat_deg,
+                                        form.lon_deg,
+                                        form.alt_msl_m,
+                                        form.vel_ned_mps,
+                                        form.sats,
+                                        form.fix_type,
+                                        form.battery_voltage_v,
+                                        form.rssi_dbm,
+                                        form.snr_db_x100,
+                                        form.loss_pct_x100,
+                                    ),
+                                ));
+                            }
+                        });
+                });
+
+                if let Some(status) = &self.command_status {
+                    ui.add_space(6.0);
+                    ui.label(status);
+                }
+            });
     }
 
     fn render_primary_display(&mut self, ui: &mut egui::Ui) {
@@ -308,21 +617,160 @@ impl CenterFrameMode {
 }
 
 fn telemetry_fields_from_state(state: &AppState) -> Vec<TelemetryField> {
-    if state.hilink.fields.is_empty() {
-        return fallback_telemetry_fields();
+    let mut fields = fallback_telemetry_fields();
+
+    for live_field in &state.hilink.fields {
+        if let Some(field) = fields.iter_mut().find(|field| {
+            field.group == live_field.group && field.parameter == live_field.parameter
+        }) {
+            field.value = live_field.value.clone();
+            field.unit = live_field.unit.to_string();
+        } else {
+            fields.push(TelemetryField {
+                group: live_field.group.to_string(),
+                parameter: live_field.parameter.clone(),
+                value: live_field.value.clone(),
+                unit: live_field.unit.to_string(),
+            });
+        }
     }
 
-    state
-        .hilink
-        .fields
-        .iter()
-        .map(|field| TelemetryField {
-            group: field.group.to_string(),
-            parameter: field.parameter.clone(),
-            value: field.value.clone(),
-            unit: field.unit.to_string(),
-        })
-        .collect()
+    fields
+}
+
+fn command_status(label: &str, result: Result<(), String>) -> String {
+    match result {
+        Ok(()) => format!("Sent {label}"),
+        Err(error) => format!("Failed to send {label}: {error}"),
+    }
+}
+
+fn render_global_waypoint_form(ui: &mut egui::Ui, form: &mut GlobalWaypointForm) {
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(2)
+        .show(ui, |ui| {
+            drag_u64(ui, "ref_sim_tick", &mut form.ref_sim_tick);
+            drag_u64(ui, "ref_sim_time_us", &mut form.ref_sim_time_us);
+            drag_f64(ui, "lat_deg", &mut form.lat_deg, 0.000001);
+            drag_f64(ui, "lon_deg", &mut form.lon_deg, 0.000001);
+            drag_f32(ui, "alt_msl_m", &mut form.alt_msl_m, 0.1);
+            drag_f32(ui, "yaw_deg", &mut form.yaw_deg, 1.0);
+        });
+}
+
+fn render_cv_waypoint_form(ui: &mut egui::Ui, form: &mut CvWaypointForm) {
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(2)
+        .show(ui, |ui| {
+            drag_u64(ui, "ref_sim_tick", &mut form.ref_sim_tick);
+            drag_u64(ui, "ref_sim_time_us", &mut form.ref_sim_time_us);
+            drag_vec3(ui, "dir_body", &mut form.dir_body, 0.01);
+            drag_f32(ui, "confidence", &mut form.confidence, 0.01);
+        });
+}
+
+fn render_tof_waypoint_form(ui: &mut egui::Ui, form: &mut TofWaypointForm) {
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(2)
+        .show(ui, |ui| {
+            drag_u64(ui, "ref_sim_tick", &mut form.ref_sim_tick);
+            drag_u64(ui, "ref_sim_time_us", &mut form.ref_sim_time_us);
+            drag_f32(ui, "distance_m", &mut form.distance_m, 0.1);
+            drag_f32(ui, "bearing_deg", &mut form.bearing_deg, 1.0);
+            drag_f32(ui, "elevation_deg", &mut form.elevation_deg, 1.0);
+        });
+}
+
+fn render_sensor_frame_form(ui: &mut egui::Ui, form: &mut HilSensorFrameForm) {
+    ui.horizontal_wrapped(|ui| {
+        valid_flag_checkbox(ui, "ACCEL", &mut form.valid_flags, 1 << 0);
+        valid_flag_checkbox(ui, "GYRO", &mut form.valid_flags, 1 << 1);
+        valid_flag_checkbox(ui, "MAG", &mut form.valid_flags, 1 << 2);
+        valid_flag_checkbox(ui, "BARO", &mut form.valid_flags, 1 << 3);
+        valid_flag_checkbox(ui, "GPS", &mut form.valid_flags, 1 << 4);
+        valid_flag_checkbox(ui, "BATTERY", &mut form.valid_flags, 1 << 5);
+        valid_flag_checkbox(ui, "RADIO", &mut form.valid_flags, 1 << 6);
+    });
+
+    egui::Grid::new(ui.next_auto_id())
+        .num_columns(2)
+        .show(ui, |ui| {
+            drag_u64(ui, "sim_tick", &mut form.sim_tick);
+            drag_u64(ui, "sim_time_us", &mut form.sim_time_us);
+            drag_vec3(ui, "accel_mps2", &mut form.accel_mps2, 0.01);
+            drag_vec3(ui, "gyro_rps", &mut form.gyro_rps, 0.01);
+            drag_vec3(ui, "mag_ut", &mut form.mag_ut, 0.1);
+            drag_f32(ui, "pressure_pa", &mut form.pressure_pa, 1.0);
+            drag_f32(ui, "baro_altitude_m", &mut form.baro_altitude_m, 0.1);
+            drag_f32(ui, "temperature_c", &mut form.temperature_c, 0.1);
+            drag_f64(ui, "lat_deg", &mut form.lat_deg, 0.000001);
+            drag_f64(ui, "lon_deg", &mut form.lon_deg, 0.000001);
+            drag_f32(ui, "alt_msl_m", &mut form.alt_msl_m, 0.1);
+            drag_vec3(ui, "vel_ned_mps", &mut form.vel_ned_mps, 0.01);
+            drag_u8(ui, "sats", &mut form.sats);
+            drag_u8(ui, "fix_type", &mut form.fix_type);
+            drag_f32(ui, "battery_voltage_v", &mut form.battery_voltage_v, 0.1);
+            drag_i16(ui, "rssi_dbm", &mut form.rssi_dbm);
+            drag_i16(ui, "snr_db_x100", &mut form.snr_db_x100);
+            drag_u16(ui, "loss_pct_x100", &mut form.loss_pct_x100);
+        });
+}
+
+fn valid_flag_checkbox(ui: &mut egui::Ui, label: &str, flags: &mut u32, bit: u32) {
+    let mut enabled = (*flags & bit) != 0;
+    if ui.checkbox(&mut enabled, label).changed() {
+        if enabled {
+            *flags |= bit;
+        } else {
+            *flags &= !bit;
+        }
+    }
+}
+
+fn drag_u64(ui: &mut egui::Ui, label: &str, value: &mut u64) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(1));
+    ui.end_row();
+}
+
+fn drag_u16(ui: &mut egui::Ui, label: &str, value: &mut u16) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(1));
+    ui.end_row();
+}
+
+fn drag_u8(ui: &mut egui::Ui, label: &str, value: &mut u8) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(1));
+    ui.end_row();
+}
+
+fn drag_i16(ui: &mut egui::Ui, label: &str, value: &mut i16) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(1));
+    ui.end_row();
+}
+
+fn drag_f32(ui: &mut egui::Ui, label: &str, value: &mut f32, speed: f64) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(speed));
+    ui.end_row();
+}
+
+fn drag_f64(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(value).speed(speed));
+    ui.end_row();
+}
+
+fn drag_vec3(ui: &mut egui::Ui, label: &str, values: &mut [f32; 3], speed: f64) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut values[0]).speed(speed));
+        ui.add(egui::DragValue::new(&mut values[1]).speed(speed));
+        ui.add(egui::DragValue::new(&mut values[2]).speed(speed));
+    });
+    ui.end_row();
 }
 
 fn fallback_telemetry_fields() -> Vec<TelemetryField> {

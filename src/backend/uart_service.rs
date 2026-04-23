@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::time::Duration;
 
 use serialport::{SerialPort, SerialPortInfo, SerialPortType};
@@ -162,6 +162,28 @@ impl UartService {
                 Err(error)
             }
         }
+    }
+
+    pub fn write_all(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let Some(port) = self.port.as_mut() else {
+            let error = "UART port is not open".to_string();
+            self.last_error = Some(error.clone());
+            return Err(error);
+        };
+
+        if let Err(error) = port.write_all(bytes) {
+            let error = format!("failed to write UART bytes: {error}");
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
+
+        if let Err(error) = port.flush() {
+            let error = format!("failed to flush UART bytes: {error}");
+            self.last_error = Some(error.clone());
+            return Err(error);
+        }
+
+        Ok(())
     }
 
     pub fn available_ports(&self) -> &[UartPortInfo] {
