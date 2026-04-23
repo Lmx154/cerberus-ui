@@ -15,7 +15,10 @@ Cerberus is a native Rust desktop app built with `eframe/egui` using a 3-layer a
   - HIL
   - Data
 - Landing tab on startup: **Mission**.
-- Settings currently controls the global theme (Dark/Light).
+- Settings currently controls the global theme (Dark/Light) and a frontend-only serial port UI:
+  - Left-side button toggles between Open and Close.
+  - Right-side dropdown selects a serial port while the port is closed.
+  - The dropdown is disabled while the port state is open.
 - Debug currently shows a live local time feed from app state.
 - Mission now includes a telemetry workspace:
   - Top-centered mission display area.
@@ -54,7 +57,7 @@ Cerberus is a native Rust desktop app built with `eframe/egui` using a 3-layer a
   - Routes rendering to per-tab modules.
 
 - `src/frontend/tabs/settings_tab.rs`
-  - Settings tab UI and global theme controls.
+  - Settings tab UI, global theme controls, and serial port open/close selector state.
 
 - `src/frontend/tabs/debug_tab.rs`
   - Debug tab UI (currently shows live time feed).

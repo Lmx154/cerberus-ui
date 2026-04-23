@@ -1,0 +1,37 @@
+# Cerberus Gazebo Bridge
+
+This directory contains a small C++ host-side bridge that sits between the Rust desktop app and Gazebo.
+
+## What it does
+
+- Listens on `localhost` for the Rust backend.
+- Streams synthetic sensor frames to the backend.
+- Accepts actuator commands from the backend.
+- Provides a clean place to replace the mock adapter with Gazebo Transport subscriptions and publishers.
+
+## Build
+
+```bash
+cmake -S gazebo_bridge -B gazebo_bridge/build
+cmake --build gazebo_bridge/build
+```
+
+## Run
+
+```bash
+./gazebo_bridge/build/cerberus_gazebo_bridge
+```
+
+Optional arguments:
+
+- `--port <port>`: TCP port for the Rust backend connection.
+- `--tick-ms <ms>`: Bridge update interval in milliseconds.
+
+## Wire protocol
+
+The bridge uses simple newline-delimited text frames for now:
+
+- `SENSOR ...` for bridge-to-backend sensor updates.
+- `ACTUATOR ...` for backend-to-bridge actuator commands.
+
+This keeps the first implementation easy to debug before moving to a binary packet format.

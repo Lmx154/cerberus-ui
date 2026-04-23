@@ -1,1 +1,7 @@
 /target
+/gazebo_bridge/build/
+/gazebo_bridge/CMakeCache.txt
+/gazebo_bridge/CMakeFiles/
+/gazebo_bridge/cmake_install.cmake
+/gazebo_bridge/Makefile
+/gazebo_bridge/compile_commands.json

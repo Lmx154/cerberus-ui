@@ -3,7 +3,7 @@ use eframe::egui;
 use crate::bridge::AppState;
 
 use super::tabs::mission_tab::MissionTab;
-use super::tabs::settings_tab::GlobalTheme;
+use super::tabs::settings_tab::{GlobalTheme, SettingsTabState};
 use super::tabs::{data_tab, debug_tab, hil_tab, settings_tab};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,7 @@ pub struct FrontendView {
     active_tab: FrontendTab,
     theme: GlobalTheme,
     mission_tab: MissionTab,
+    settings_tab: SettingsTabState,
 }
 
 impl FrontendView {
@@ -27,6 +28,7 @@ impl FrontendView {
             active_tab: FrontendTab::Mission,
             theme: GlobalTheme::Dark,
             mission_tab: MissionTab::new(),
+            settings_tab: SettingsTabState::new(),
         }
     }
 
@@ -47,7 +49,9 @@ impl FrontendView {
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.active_tab {
-                    FrontendTab::Settings => settings_tab::render(ui, &mut self.theme),
+                    FrontendTab::Settings => {
+                        settings_tab::render(ui, &mut self.theme, &mut self.settings_tab)
+                    }
                     FrontendTab::Debug => debug_tab::render(ui, state),
                     FrontendTab::Mission => self.mission_tab.render(ui),
                     FrontendTab::Hil => hil_tab::render(ui),
