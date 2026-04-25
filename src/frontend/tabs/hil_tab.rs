@@ -135,6 +135,14 @@ fn render_contents(
             .map(|time| format!("{time} us"))
             .unwrap_or_else(|| "--".to_string())
     ));
+    ui.label(format!(
+        "Last sensor clock: {}",
+        state
+            .gazebo_bridge
+            .last_sensor_clock_source
+            .as_deref()
+            .unwrap_or("--")
+    ));
 
     if let Some(error) = &state.gazebo_bridge.last_error {
         ui.colored_label(egui::Color32::LIGHT_RED, format!("Last error: {error}"));

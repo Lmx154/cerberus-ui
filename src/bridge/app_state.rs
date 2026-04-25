@@ -19,6 +19,7 @@ pub struct GazeboBridgeStats {
     pub sensor_frames_received: u64,
     pub last_sensor_sequence: Option<u64>,
     pub last_sensor_time_us: Option<u64>,
+    pub last_sensor_clock_source: Option<String>,
     pub last_error: Option<String>,
 }
 
@@ -33,6 +34,7 @@ impl Default for GazeboBridgeStats {
             sensor_frames_received: 0,
             last_sensor_sequence: None,
             last_sensor_time_us: None,
+            last_sensor_clock_source: None,
             last_error: None,
         }
     }

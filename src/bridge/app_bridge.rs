@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 
 use crate::backend::{
     BenchEnableCommand, CvWaypointCommand, DshotCommand, GlobalWaypointCommand,
-    HilSensorFrameCommand, HilinkCommand, HilinkParserService, MotorSweepCommand,
-    MotorTestCommand, TimeService, TofWaypointCommand, UartPortInfo, UartService,
-    encode_hilink_command, parse_hilink_frames_for_display,
+    HilSensorFrameCommand, HilinkCommand, HilinkParserService, MotorSweepCommand, MotorTestCommand,
+    TimeService, TofWaypointCommand, UartPortInfo, UartService, encode_hilink_command,
+    parse_hilink_frames_for_display,
 };
 
 use super::AppState;
-use super::gazebo_bridge_client::GazeboBridgeClient;
+use super::gazebo_bridge_client::{GazeboBridgeClient, GazeboSensorFrame};
 
 const SERIAL_MONITOR_MAX_LINES: usize = 600;
 const SERIAL_MONITOR_BYTES_PER_LINE: usize = 24;
@@ -72,17 +72,15 @@ impl AppBridge {
     }
 
     pub fn tick(&mut self) {
+        self.uart_service.poll_connection();
+        self.poll_uart_hilink();
+        self.gazebo_client.poll();
+        self.forward_gazebo_sensors_to_fc();
+
         if self.last_refresh.elapsed() >= self.refresh_interval {
             self.state.current_time = self.time_service.current_time();
-            self.uart_service.poll_connection();
-            self.poll_uart_hilink();
             self.refresh_uart_state();
-            self.gazebo_client.poll();
-            self.state.gazebo_bridge = self.gazebo_client.stats();
-            self.state.gazebo_bridge.connected_for_secs = self
-                .gazebo_client
-                .connected_for()
-                .map(|duration| duration.as_secs());
+            self.refresh_gazebo_state();
             self.last_refresh = Instant::now();
         }
     }
@@ -111,33 +109,33 @@ impl AppBridge {
     pub fn connect_gazebo_bridge(&mut self, endpoint: &str) -> Result<(), String> {
         self.gazebo_client.set_endpoint(endpoint.to_string());
         let result = self.gazebo_client.connect();
-        self.state.gazebo_bridge = self.gazebo_client.stats();
-        self.state.gazebo_bridge.connected_for_secs = self
-            .gazebo_client
-            .connected_for()
-            .map(|duration| duration.as_secs());
+        self.refresh_gazebo_state();
         result
     }
 
     pub fn disconnect_gazebo_bridge(&mut self) {
         self.gazebo_client.disconnect();
-        self.state.gazebo_bridge = self.gazebo_client.stats();
+        self.refresh_gazebo_state();
     }
 
     pub fn send_test_actuator_command(&mut self, motor_speed: f32) -> Result<(), String> {
         let result = self.gazebo_client.send_test_actuator_command(motor_speed);
-        self.state.gazebo_bridge = self.gazebo_client.stats();
-        self.state.gazebo_bridge.connected_for_secs = self
-            .gazebo_client
-            .connected_for()
-            .map(|duration| duration.as_secs());
+        self.refresh_gazebo_state();
         result
     }
 
     pub fn send_hilink_command(&mut self, command: HilinkCommand) -> Result<(), String> {
+        let send_time_ms = self.current_hilink_send_time_ms();
+        self.send_hilink_command_at(command, send_time_ms)
+    }
+
+    fn send_hilink_command_at(
+        &mut self,
+        command: HilinkCommand,
+        send_time_ms: u32,
+    ) -> Result<(), String> {
         let seq = self.hilink_tx_seq;
         self.hilink_tx_seq = self.hilink_tx_seq.wrapping_add(1);
-        let send_time_ms = self.app_started_at.elapsed().as_millis() as u32;
         let encoded = encode_hilink_command(&command, seq, send_time_ms)?;
         let result = self.uart_service.write_all(&encoded);
 
@@ -167,7 +165,9 @@ impl AppBridge {
     }
 
     pub fn send_hilink_bench_enable(&mut self, timeout_ms: u16) -> Result<(), String> {
-        self.send_hilink_command(HilinkCommand::BenchEnable(BenchEnableCommand { timeout_ms }))
+        self.send_hilink_command(HilinkCommand::BenchEnable(BenchEnableCommand {
+            timeout_ms,
+        }))
     }
 
     pub fn send_hilink_bench_disable(&mut self) -> Result<(), String> {
@@ -253,6 +253,8 @@ impl AppBridge {
         alt_msl_m: f32,
         yaw_deg: f32,
     ) -> Result<(), String> {
+        let (ref_sim_tick, ref_sim_time_us) =
+            self.fill_empty_sim_stamp(ref_sim_tick, ref_sim_time_us);
         self.send_hilink_command(HilinkCommand::ControlWaypoint(GlobalWaypointCommand {
             ref_sim_tick,
             ref_sim_time_us,
@@ -272,6 +274,8 @@ impl AppBridge {
         alt_msl_m: f32,
         yaw_deg: f32,
     ) -> Result<(), String> {
+        let (ref_sim_tick, ref_sim_time_us) =
+            self.fill_empty_sim_stamp(ref_sim_tick, ref_sim_time_us);
         self.send_hilink_command(HilinkCommand::MissionWaypoint(GlobalWaypointCommand {
             ref_sim_tick,
             ref_sim_time_us,
@@ -289,6 +293,8 @@ impl AppBridge {
         dir_body: [f32; 3],
         confidence: f32,
     ) -> Result<(), String> {
+        let (ref_sim_tick, ref_sim_time_us) =
+            self.fill_empty_sim_stamp(ref_sim_tick, ref_sim_time_us);
         self.send_hilink_command(HilinkCommand::CvWaypoint(CvWaypointCommand {
             ref_sim_tick,
             ref_sim_time_us,
@@ -305,6 +311,8 @@ impl AppBridge {
         bearing_deg: f32,
         elevation_deg: f32,
     ) -> Result<(), String> {
+        let (ref_sim_tick, ref_sim_time_us) =
+            self.fill_empty_sim_stamp(ref_sim_tick, ref_sim_time_us);
         self.send_hilink_command(HilinkCommand::TofWaypoint(TofWaypointCommand {
             ref_sim_tick,
             ref_sim_time_us,
@@ -384,6 +392,14 @@ impl AppBridge {
         self.state.uart = Self::uart_state_from(&self.uart_service);
         self.state.hilink = self.hilink_parser.telemetry();
         self.refresh_serial_monitor_state();
+    }
+
+    fn refresh_gazebo_state(&mut self) {
+        self.state.gazebo_bridge = self.gazebo_client.stats();
+        self.state.gazebo_bridge.connected_for_secs = self
+            .gazebo_client
+            .connected_for()
+            .map(|duration| duration.as_secs());
     }
 
     fn poll_uart_hilink(&mut self) {
@@ -468,12 +484,68 @@ impl AppBridge {
 
     fn forward_hilink_actuators_to_gazebo(&mut self) {
         for command in self.hilink_parser.drain_actuator_commands() {
-            if let Err(error) = self
-                .gazebo_client
-                .send_hil_actuator_command(command.sim_tick, command.motor_cmd)
-            {
+            if let Err(error) = self.gazebo_client.send_hil_actuator_command(
+                command.sim_tick,
+                command.sim_time_us,
+                command.motor_cmd,
+            ) {
                 eprintln!("failed to forward HIL actuator command to Gazebo: {error}");
             }
+        }
+    }
+
+    fn forward_gazebo_sensors_to_fc(&mut self) {
+        let frames = self.gazebo_client.drain_sensor_frames();
+        if frames.is_empty() {
+            return;
+        }
+
+        if !self.uart_service.is_open() {
+            self.refresh_gazebo_state();
+            return;
+        }
+
+        for frame in frames {
+            let send_time_ms = sim_time_us_to_send_time_ms(frame.sim_time_us);
+            let command = HilinkCommand::HilSensorFrame(Self::hil_sensor_frame_from_gazebo(frame));
+            if let Err(error) = self.send_hilink_command_at(command, send_time_ms) {
+                eprintln!("failed to forward Gazebo sensor frame to FC: {error}");
+            }
+        }
+
+        self.refresh_gazebo_state();
+    }
+
+    fn hil_sensor_frame_from_gazebo(frame: GazeboSensorFrame) -> HilSensorFrameCommand {
+        let mut command = HilSensorFrameCommand::default();
+        command.sim_tick = frame.sequence;
+        command.sim_time_us = frame.sim_time_us;
+        command.valid_flags = (1 << 0) | (1 << 1);
+        command.accel_mps2 = frame.accel_mps2;
+        command.gyro_rps = frame.gyro_rps;
+        command
+    }
+
+    fn current_hilink_send_time_ms(&self) -> u32 {
+        self.gazebo_client
+            .stats()
+            .last_sensor_time_us
+            .map(sim_time_us_to_send_time_ms)
+            .unwrap_or_else(|| self.app_started_at.elapsed().as_millis() as u32)
+    }
+
+    fn fill_empty_sim_stamp(&self, sim_tick: u64, sim_time_us: u64) -> (u64, u64) {
+        if sim_tick != 0 || sim_time_us != 0 {
+            return (sim_tick, sim_time_us);
+        }
+
+        let gazebo_stats = self.gazebo_client.stats();
+        match (
+            gazebo_stats.last_sensor_sequence,
+            gazebo_stats.last_sensor_time_us,
+        ) {
+            (Some(latest_tick), Some(latest_time_us)) => (latest_tick, latest_time_us),
+            _ => (sim_tick, sim_time_us),
         }
     }
 
@@ -485,6 +557,10 @@ impl AppBridge {
             last_error: uart_service.last_error().map(ToString::to_string),
         }
     }
+}
+
+fn sim_time_us_to_send_time_ms(sim_time_us: u64) -> u32 {
+    (sim_time_us / 1_000).min(u64::from(u32::MAX)) as u32
 }
 
 fn format_serial_monitor_line(

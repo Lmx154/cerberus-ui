@@ -732,6 +732,7 @@ impl HilinkParserService {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HilinkActuatorCommand {
     pub sim_tick: u64,
+    pub sim_time_us: u64,
     pub motor_cmd: [u16; 4],
 }
 
@@ -937,6 +938,7 @@ impl HilinkTelemetryState {
                 if message.direction == FrameDirection::Rx {
                     actuator_command = Some(HilinkActuatorCommand {
                         sim_tick: payload.stamp.sim_tick,
+                        sim_time_us: payload.stamp.sim_time_us,
                         motor_cmd: payload.motor_cmd,
                     });
                 }
@@ -2508,6 +2510,7 @@ mod tests {
             commands,
             vec![HilinkActuatorCommand {
                 sim_tick: 42,
+                sim_time_us: 840_000,
                 motor_cmd: [12000, 12001, 12002, 12003],
             }]
         );

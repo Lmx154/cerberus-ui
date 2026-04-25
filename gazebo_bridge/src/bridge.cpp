@@ -6,6 +6,7 @@
 #include <cmath>
 #include <csignal>
 #include <iostream>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <thread>
@@ -43,6 +44,12 @@ public:
         message.add_velocity(command.motors[2]);
         message.add_velocity(command.motors[3]);
 
+        if (command.has_sim_time) {
+            auto* stamp = message.mutable_header()->mutable_stamp();
+            stamp->set_sec(static_cast<std::int64_t>(command.sim_time_us / 1'000'000));
+            stamp->set_nsec(static_cast<std::int32_t>((command.sim_time_us % 1'000'000) * 1'000));
+        }
+
         if (!publisher_.Publish(message)) {
             std::cerr << "[bridge] failed to publish actuator seq=" << command.sequence
                       << " on " << topic_ << std::endl;
@@ -50,6 +57,7 @@ public:
         }
 
         std::cout << "[bridge] published actuator seq=" << command.sequence
+                  << " sim_time_us=" << command.sim_time_us
                   << " m0=" << command.motors[0]
                   << " m1=" << command.motors[1]
                   << " m2=" << command.motors[2]
@@ -65,12 +73,15 @@ private:
 
 class SensorSampler {
 public:
-    SensorFrame sample(std::uint64_t sequence) const {
-        const double t = static_cast<double>(sequence) * 0.02;
-
+    SensorFrame sample(
+        std::uint64_t sequence,
+        std::uint64_t sim_time_us,
+        std::string clock_source) const {
+        const double t = static_cast<double>(sim_time_us) / 1'000'000.0;
         SensorFrame frame{};
         frame.sequence = sequence;
-        frame.sim_time_us = sequence * 20'000;
+        frame.sim_time_us = sim_time_us;
+        frame.clock_source = std::move(clock_source);
         frame.accel_x = static_cast<float>(0.10 * std::sin(t));
         frame.accel_y = static_cast<float>(0.10 * std::cos(t));
         frame.accel_z = 9.81f;
@@ -86,8 +97,11 @@ public:
 
 class BridgeApp {
 public:
-    BridgeApp(std::uint16_t port, std::chrono::milliseconds tick)
-        : port_(port), tick_(tick) {}
+    BridgeApp(std::uint16_t port, std::chrono::milliseconds tick, std::string clock_topic)
+        : port_(port),
+          tick_(tick),
+          clock_topic_(std::move(clock_topic)),
+          clock_(clock_topic_, gz::transport::NetworkClock::TimeBase::SIM) {}
 
     int run() {
         std::signal(SIGINT, handle_signal);
@@ -107,14 +121,28 @@ public:
         }
 
         std::cout << "[bridge] listening on 127.0.0.1:" << port_ << std::endl;
+        std::cout << "[bridge] reading Gazebo sim time from " << clock_topic_ << std::endl;
         std::cout << "[bridge] waiting for Rust backend connection" << std::endl;
 
-        std::uint64_t sequence = 0;
+        std::uint64_t fallback_sequence = 0;
+        std::optional<std::uint64_t> last_sent_sim_time_us;
+        std::optional<std::string> last_sent_clock_source;
         while (g_running) {
-            const auto frame = sensor_sampler_.sample(sequence);
+            const auto clock_sample = current_sim_time_us(fallback_sequence);
 
-            if (server_.has_client()) {
-                server_.send_line(to_sensor_line(frame));
+            if (!last_sent_sim_time_us || clock_sample.sim_time_us != *last_sent_sim_time_us ||
+                !last_sent_clock_source || clock_sample.source != *last_sent_clock_source) {
+                const auto frame = sensor_sampler_.sample(
+                    sim_tick_for(clock_sample.sim_time_us, fallback_sequence),
+                    clock_sample.sim_time_us,
+                    clock_sample.source);
+
+                if (server_.has_client()) {
+                    server_.send_line(to_sensor_line(frame));
+                }
+
+                last_sent_sim_time_us = clock_sample.sim_time_us;
+                last_sent_clock_source = clock_sample.source;
             }
 
             while (auto line = server_.poll_line()) {
@@ -125,7 +153,7 @@ public:
                 }
             }
 
-            ++sequence;
+            ++fallback_sequence;
             std::this_thread::sleep_for(tick_);
         }
 
@@ -134,8 +162,43 @@ public:
     }
 
 private:
+    struct ClockSample {
+        std::uint64_t sim_time_us = 0;
+        std::string source = "fallback";
+    };
+
+    ClockSample current_sim_time_us(std::uint64_t fallback_sequence) const {
+        if (clock_.IsReady()) {
+            const auto sim_time_ns = clock_.Time();
+            if (sim_time_ns.count() >= 0) {
+                return ClockSample{
+                    static_cast<std::uint64_t>(sim_time_ns.count() / 1'000),
+                    "gazebo",
+                };
+            }
+        }
+
+        return ClockSample{
+            fallback_sequence * static_cast<std::uint64_t>(tick_.count()) * 1'000,
+            "fallback",
+        };
+    }
+
+    std::uint64_t sim_tick_for(
+        std::uint64_t sim_time_us,
+        std::uint64_t fallback_sequence) const {
+        const auto tick_us = static_cast<std::uint64_t>(tick_.count()) * 1'000;
+        if (tick_us == 0) {
+            return fallback_sequence;
+        }
+
+        return sim_time_us / tick_us;
+    }
+
     std::uint16_t port_;
     std::chrono::milliseconds tick_;
+    std::string clock_topic_;
+    gz::transport::NetworkClock clock_;
     TcpServer server_;
     GazeboActuatorPublisher actuator_publisher_;
     SensorSampler sensor_sampler_;
@@ -148,6 +211,7 @@ private:
 int main(int argc, char** argv) {
     std::uint16_t port = 9000;
     std::chrono::milliseconds tick{20};
+    std::string clock_topic = "/clock";
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg = argv[i];
@@ -161,10 +225,17 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        std::cout << "Usage: " << argv[0] << " [--port <port>] [--tick-ms <ms>]" << std::endl;
+        if (arg == "--clock-topic" && i + 1 < argc) {
+            clock_topic = argv[++i];
+            continue;
+        }
+
+        std::cout << "Usage: " << argv[0]
+                  << " [--port <port>] [--tick-ms <ms>] [--clock-topic <topic>]"
+                  << std::endl;
         return 1;
     }
 
-    cerberus_bridge::BridgeApp app{port, tick};
+    cerberus_bridge::BridgeApp app{port, tick, clock_topic};
     return app.run();
 }

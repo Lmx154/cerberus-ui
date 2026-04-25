@@ -13,6 +13,7 @@ namespace cerberus_bridge {
 struct SensorFrame {
     std::uint64_t sequence = 0;
     std::uint64_t sim_time_us = 0;
+    std::string clock_source = "fallback";
     float accel_x = 0.0f;
     float accel_y = 0.0f;
     float accel_z = 0.0f;
@@ -26,6 +27,8 @@ struct SensorFrame {
 
 struct ActuatorCommand {
     std::uint64_t sequence = 0;
+    std::uint64_t sim_time_us = 0;
+    bool has_sim_time = false;
     std::array<float, 4> motors{};
 };
 
@@ -39,6 +42,7 @@ inline std::string to_sensor_line(const SensorFrame& frame) {
     out << "SENSOR"
         << " seq=" << frame.sequence
         << " sim_time_us=" << frame.sim_time_us
+        << " clock=" << frame.clock_source
         << " ax=" << frame.accel_x
         << " ay=" << frame.accel_y
         << " az=" << frame.accel_z
@@ -74,6 +78,12 @@ inline std::optional<ActuatorCommand> parse_actuator_line(std::string_view line)
         if (key == "seq") {
             command.sequence = static_cast<std::uint64_t>(std::stoull(value));
             has_sequence = true;
+            continue;
+        }
+
+        if (key == "sim_time_us") {
+            command.sim_time_us = static_cast<std::uint64_t>(std::stoull(value));
+            command.has_sim_time = true;
             continue;
         }
 

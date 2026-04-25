@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -8,9 +9,18 @@ pub struct GazeboBridgeClient {
     endpoint: String,
     stream: Option<TcpStream>,
     read_buffer: String,
+    sensor_frames: VecDeque<GazeboSensorFrame>,
     stats: GazeboBridgeStats,
     connected_at: Option<Instant>,
     next_sequence: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GazeboSensorFrame {
+    pub sequence: u64,
+    pub sim_time_us: u64,
+    pub accel_mps2: [f32; 3],
+    pub gyro_rps: [f32; 3],
 }
 
 impl GazeboBridgeClient {
@@ -25,6 +35,7 @@ impl GazeboBridgeClient {
             endpoint,
             stream: None,
             read_buffer: String::new(),
+            sensor_frames: VecDeque::new(),
             connected_at: None,
             next_sequence: 1,
         }
@@ -69,6 +80,10 @@ impl GazeboBridgeClient {
 
     pub fn stats(&self) -> GazeboBridgeStats {
         self.stats.clone()
+    }
+
+    pub fn drain_sensor_frames(&mut self) -> Vec<GazeboSensorFrame> {
+        self.sensor_frames.drain(..).collect()
     }
 
     pub fn connected_for(&self) -> Option<Duration> {
@@ -135,12 +150,13 @@ impl GazeboBridgeClient {
     pub fn send_hil_actuator_command(
         &mut self,
         sequence: u64,
+        sim_time_us: u64,
         motor_cmd: [u16; 4],
     ) -> Result<(), String> {
         let motors = motor_cmd.map(|motor| motor as f32);
         let payload = format!(
-            "ACTUATOR seq={} m0={:.3} m1={:.3} m2={:.3} m3={:.3}\n",
-            sequence, motors[0], motors[1], motors[2], motors[3]
+            "ACTUATOR seq={} sim_time_us={} m0={:.3} m1={:.3} m2={:.3} m3={:.3}\n",
+            sequence, sim_time_us, motors[0], motors[1], motors[2], motors[3]
         );
 
         self.write_raw(payload.as_bytes())?;
@@ -180,16 +196,86 @@ impl GazeboBridgeClient {
 
         self.stats.sensor_frames_received = self.stats.sensor_frames_received.saturating_add(1);
 
+        let mut sensor_frame = GazeboSensorFrame {
+            sequence: 0,
+            sim_time_us: 0,
+            accel_mps2: [0.0, 0.0, -9.81],
+            gyro_rps: [0.0, 0.0, 0.0],
+        };
+        let mut has_sequence = false;
+        let mut has_sim_time = false;
+
         for token in line.split_whitespace() {
-            if let Some(value) = token.strip_prefix("seq=") {
-                if let Ok(sequence) = value.parse::<u64>() {
+            let Some((key, value)) = token.split_once('=') else {
+                continue;
+            };
+
+            match key {
+                "seq" => {
+                    let Ok(sequence) = value.parse::<u64>() else {
+                        continue;
+                    };
                     self.stats.last_sensor_sequence = Some(sequence);
+                    sensor_frame.sequence = sequence;
+                    has_sequence = true;
                 }
-            } else if let Some(value) = token.strip_prefix("sim_time_us=") {
-                if let Ok(sim_time_us) = value.parse::<u64>() {
+                "sim_time_us" => {
+                    let Ok(sim_time_us) = value.parse::<u64>() else {
+                        continue;
+                    };
                     self.stats.last_sensor_time_us = Some(sim_time_us);
+                    sensor_frame.sim_time_us = sim_time_us;
+                    has_sim_time = true;
                 }
+                "clock" => self.stats.last_sensor_clock_source = Some(value.to_string()),
+                "ax" => parse_f32_into(value, &mut sensor_frame.accel_mps2[0]),
+                "ay" => parse_f32_into(value, &mut sensor_frame.accel_mps2[1]),
+                "az" => parse_f32_into(value, &mut sensor_frame.accel_mps2[2]),
+                "gx" => parse_f32_into(value, &mut sensor_frame.gyro_rps[0]),
+                "gy" => parse_f32_into(value, &mut sensor_frame.gyro_rps[1]),
+                "gz" => parse_f32_into(value, &mut sensor_frame.gyro_rps[2]),
+                _ => {}
             }
         }
+
+        if has_sequence && has_sim_time {
+            self.sensor_frames.push_back(sensor_frame);
+        }
+    }
+}
+
+fn parse_f32_into(value: &str, target: &mut f32) {
+    if let Ok(parsed) = value.parse::<f32>() {
+        *target = parsed;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_gazebo_sensor_frame_for_forwarding() {
+        let mut client = GazeboBridgeClient::new("127.0.0.1:9000");
+
+        client.handle_line(
+            "SENSOR seq=42 sim_time_us=840000 clock=gazebo ax=1.0 ay=2.0 az=3.0 gx=0.1 gy=0.2 gz=0.3",
+        );
+
+        assert_eq!(client.stats.last_sensor_sequence, Some(42));
+        assert_eq!(client.stats.last_sensor_time_us, Some(840_000));
+        assert_eq!(
+            client.stats.last_sensor_clock_source.as_deref(),
+            Some("gazebo")
+        );
+        assert_eq!(
+            client.drain_sensor_frames(),
+            vec![GazeboSensorFrame {
+                sequence: 42,
+                sim_time_us: 840_000,
+                accel_mps2: [1.0, 2.0, 3.0],
+                gyro_rps: [0.1, 0.2, 0.3],
+            }]
+        );
     }
 }

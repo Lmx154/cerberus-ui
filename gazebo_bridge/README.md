@@ -5,7 +5,7 @@ This directory contains a small C++ host-side bridge that sits between the Rust 
 ## What it does
 
 - Listens on `localhost` for the Rust backend.
-- Streams synthetic sensor frames to the backend.
+- Streams sensor frames to the backend stamped with Gazebo sim time.
 - Accepts actuator commands from the backend.
 - Publishes actuator commands into Gazebo Transport on `/X3/gazebo/command/motor_speed`.
 
@@ -26,13 +26,14 @@ Optional arguments:
 
 - `--port <port>`: TCP port for the Rust backend connection.
 - `--tick-ms <ms>`: Bridge update interval in milliseconds.
+- `--clock-topic <topic>`: Gazebo clock topic to use for sim time, default `/clock`.
 
 ## Wire protocol
 
 The bridge uses simple newline-delimited text frames for now:
 
-- `SENSOR ...` for bridge-to-backend sensor updates.
-- `ACTUATOR ...` for backend-to-bridge actuator commands.
+- `SENSOR ...` for bridge-to-backend sensor updates, including `sim_time_us` and `clock`.
+- `ACTUATOR ...` for backend-to-bridge actuator commands, including `sim_time_us` when available.
 
 This keeps the first implementation easy to debug before moving to a binary packet format.
 

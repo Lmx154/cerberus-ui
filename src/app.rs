@@ -24,6 +24,6 @@ impl eframe::App for CerberusApp {
         self.bridge.tick();
         let state = self.bridge.snapshot();
         self.frontend_view.render(ctx, &state, &mut self.bridge);
-        ctx.request_repaint_after(Duration::from_millis(100));
+        ctx.request_repaint_after(Duration::from_millis(20));
     }
 }
