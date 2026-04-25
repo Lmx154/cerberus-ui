@@ -4,6 +4,17 @@ const CRC_LEN: usize = 2;
 const FRAME_DELIMITER: u8 = 0;
 const MAX_FRAME_LEN: usize = 512;
 const HEADER_FLAG_REQUEST_ACK: u8 = 1 << 0;
+const HEADER_FLAG_URGENT_CONTROL: u8 = 1 << 3;
+
+const BENCH_ENABLE_MAGIC: u32 = 0x4D4F_544F;
+const MOTOR_MASK_M1: u8 = 0x01;
+const MOTOR_MASK_M2: u8 = 0x02;
+const MOTOR_MASK_M3: u8 = 0x04;
+const MOTOR_MASK_M4: u8 = 0x08;
+const MOTOR_MASK_ALL: u8 = 0x0F;
+const MOTOR_TEST_MODE_STOP: u8 = 0;
+const MOTOR_TEST_MODE_RAW_DSHOT: u8 = 1;
+const MOTOR_TEST_MODE_NORMALIZED: u8 = 2;
 
 #[derive(Clone, Debug)]
 pub enum HilinkCommand {
@@ -11,6 +22,13 @@ pub enum HilinkCommand {
     Arm,
     Disarm,
     Rtl,
+    BenchEnable(BenchEnableCommand),
+    BenchDisable,
+    MotorTest(MotorTestCommand),
+    MotorSweep(MotorSweepCommand),
+    MotorStop,
+    DshotCommand(DshotCommand),
+    ActuatorStatusRequest,
     ControlWaypoint(GlobalWaypointCommand),
     MissionWaypoint(GlobalWaypointCommand),
     CvWaypoint(CvWaypointCommand),
@@ -30,15 +48,29 @@ impl HilinkCommand {
             Self::TofWaypoint(_) => 44,
             Self::MissionWaypoint(_) => 45,
             Self::Rtl => 46,
+            Self::BenchEnable(_) => 60,
+            Self::BenchDisable => 61,
+            Self::MotorTest(_) => 62,
+            Self::MotorSweep(_) => 63,
+            Self::MotorStop => 64,
+            Self::DshotCommand(_) => 65,
+            Self::ActuatorStatusRequest => 66,
         }
     }
 
     fn flags(&self) -> u8 {
         match self {
             Self::Ping | Self::HilSensorFrame(_) => 0,
+            Self::MotorStop => HEADER_FLAG_REQUEST_ACK | HEADER_FLAG_URGENT_CONTROL,
             Self::Arm
             | Self::Disarm
             | Self::Rtl
+            | Self::BenchEnable(_)
+            | Self::BenchDisable
+            | Self::MotorTest(_)
+            | Self::MotorSweep(_)
+            | Self::DshotCommand(_)
+            | Self::ActuatorStatusRequest
             | Self::ControlWaypoint(_)
             | Self::MissionWaypoint(_)
             | Self::CvWaypoint(_)
@@ -48,7 +80,53 @@ impl HilinkCommand {
 
     fn payload(&self) -> Vec<u8> {
         match self {
-            Self::Ping | Self::Arm | Self::Disarm | Self::Rtl => Vec::new(),
+            Self::Ping
+            | Self::Arm
+            | Self::Disarm
+            | Self::Rtl
+            | Self::BenchDisable
+            | Self::MotorStop
+            | Self::ActuatorStatusRequest => Vec::new(),
+            Self::BenchEnable(command) => {
+                let mut payload = Vec::with_capacity(8);
+                push_u32(&mut payload, BENCH_ENABLE_MAGIC);
+                payload.extend(command.timeout_ms.to_le_bytes());
+                payload.extend([0, 0]);
+                payload
+            }
+            Self::MotorTest(command) => {
+                let mut payload = Vec::with_capacity(12);
+                payload.push(command.motor_mask);
+                payload.push(command.mode);
+                payload.extend([0, 0]);
+                payload.extend(command.value.to_le_bytes());
+                payload.extend(command.duration_ms.to_le_bytes());
+                payload.extend(command.ramp_ms.to_le_bytes());
+                payload.extend(0u16.to_le_bytes());
+                payload
+            }
+            Self::MotorSweep(command) => {
+                let mut payload = Vec::with_capacity(16);
+                payload.push(command.motor_mask);
+                payload.push(command.mode);
+                payload.extend([0, 0]);
+                payload.extend(command.start_value.to_le_bytes());
+                payload.extend(command.end_value.to_le_bytes());
+                payload.extend(command.step_value.to_le_bytes());
+                payload.extend(command.step_duration_ms.to_le_bytes());
+                payload.extend(command.zero_between_ms.to_le_bytes());
+                payload.push(command.repeat_count);
+                payload.push(0);
+                payload
+            }
+            Self::DshotCommand(command) => {
+                let mut payload = Vec::with_capacity(4);
+                payload.push(command.motor_mask);
+                payload.push(command.command);
+                payload.push(command.repeat_count);
+                payload.push(0);
+                payload
+            }
             Self::ControlWaypoint(command) | Self::MissionWaypoint(command) => {
                 let mut payload = Vec::with_capacity(40);
                 push_stamp(&mut payload, command.ref_sim_tick, command.ref_sim_time_us);
@@ -96,6 +174,82 @@ impl HilinkCommand {
                 payload.extend(frame.loss_pct_x100.to_le_bytes());
                 payload
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct BenchEnableCommand {
+    pub timeout_ms: u16,
+}
+
+impl Default for BenchEnableCommand {
+    fn default() -> Self {
+        Self { timeout_ms: 30_000 }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MotorTestCommand {
+    pub motor_mask: u8,
+    pub mode: u8,
+    pub value: u16,
+    pub duration_ms: u16,
+    pub ramp_ms: u16,
+}
+
+impl Default for MotorTestCommand {
+    fn default() -> Self {
+        Self {
+            motor_mask: MOTOR_MASK_ALL,
+            mode: MOTOR_TEST_MODE_RAW_DSHOT,
+            value: 120,
+            duration_ms: 1_000,
+            ramp_ms: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MotorSweepCommand {
+    pub motor_mask: u8,
+    pub mode: u8,
+    pub start_value: u16,
+    pub end_value: u16,
+    pub step_value: u16,
+    pub step_duration_ms: u16,
+    pub zero_between_ms: u16,
+    pub repeat_count: u8,
+}
+
+impl Default for MotorSweepCommand {
+    fn default() -> Self {
+        Self {
+            motor_mask: MOTOR_MASK_ALL,
+            mode: MOTOR_TEST_MODE_RAW_DSHOT,
+            start_value: 120,
+            end_value: 200,
+            step_value: 20,
+            step_duration_ms: 500,
+            zero_between_ms: 150,
+            repeat_count: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DshotCommand {
+    pub motor_mask: u8,
+    pub command: u8,
+    pub repeat_count: u8,
+}
+
+impl Default for DshotCommand {
+    fn default() -> Self {
+        Self {
+            motor_mask: MOTOR_MASK_ALL,
+            command: 0,
+            repeat_count: 1,
         }
     }
 }
@@ -420,6 +574,50 @@ fn format_hilink_message_summary(direction: &str, message: &HilinkMessage) -> St
             fmt_f32(payload.position_ned_m[2]),
             fmt_f32(payload.battery_voltage_v)
         ),
+        HilinkPayload::BenchEnable(payload) => format!(
+            "magic={} timeout={}ms",
+            flag_bits(payload.magic),
+            payload.timeout_ms
+        ),
+        HilinkPayload::MotorTest(payload) => format!(
+            "mask={} mode={} value={} duration={}ms ramp={}ms",
+            motor_mask_label(payload.motor_mask),
+            motor_test_mode_label(payload.mode),
+            payload.value,
+            payload.duration_ms,
+            payload.ramp_ms
+        ),
+        HilinkPayload::MotorSweep(payload) => format!(
+            "mask={} mode={} start={} end={} step={} step_ms={} zero_ms={} repeat={}",
+            motor_mask_label(payload.motor_mask),
+            motor_test_mode_label(payload.mode),
+            payload.start_value,
+            payload.end_value,
+            payload.step_value,
+            payload.step_duration_ms,
+            payload.zero_between_ms,
+            payload.repeat_count
+        ),
+        HilinkPayload::DshotCommand(payload) => format!(
+            "mask={} command={} repeat={}",
+            motor_mask_label(payload.motor_mask),
+            payload.command,
+            payload.repeat_count
+        ),
+        HilinkPayload::ActuatorStatus(payload) => format!(
+            "armed={} bench={} active={} mode={} dshot=[{}, {}, {}, {}] age={}ms timeout={}ms flags={}",
+            payload.armed,
+            payload.bench_enabled,
+            motor_mask_label(payload.active_motor_mask),
+            motor_test_mode_label(payload.mode),
+            payload.commanded_dshot[0],
+            payload.commanded_dshot[1],
+            payload.commanded_dshot[2],
+            payload.commanded_dshot[3],
+            payload.last_command_age_ms,
+            payload.bench_timeout_ms,
+            actuator_flags(payload.flags)
+        ),
         HilinkPayload::Raw(bytes) => format!("raw_payload={} bytes", bytes.len()),
     };
 
@@ -595,7 +793,18 @@ impl HilinkTelemetryState {
 
         let mut actuator_command = None;
         match message.payload {
-            HilinkPayload::Empty => {}
+            HilinkPayload::Empty => match message.header.msg_type {
+                MsgType::BenchDisable => {
+                    self.upsert("Commands", "BENCH_DISABLED", "true", "");
+                }
+                MsgType::MotorStop => {
+                    self.upsert("Commands", "MOTOR_STOP", "true", "");
+                }
+                MsgType::ActuatorStatusRequest => {
+                    self.upsert("Commands", "ACTUATOR_STATUS_REQUEST", "sent", "");
+                }
+                _ => {}
+            },
             HilinkPayload::Ack(payload) => {
                 self.upsert("Commands", "ACKED_SEQ", payload.acked_seq, "");
                 self.upsert(
@@ -799,6 +1008,138 @@ impl HilinkTelemetryState {
                     "deg",
                 );
             }
+            HilinkPayload::BenchEnable(payload) => {
+                self.upsert("Commands", "BENCH_MAGIC", flag_bits(payload.magic), "");
+                self.upsert("Commands", "BENCH_TIMEOUT_MS", payload.timeout_ms, "ms");
+            }
+            HilinkPayload::MotorTest(payload) => {
+                self.upsert(
+                    "Commands",
+                    "BENCH_MOTOR_MASK",
+                    motor_mask_label(payload.motor_mask),
+                    "",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_MOTOR_MODE",
+                    motor_test_mode_label(payload.mode),
+                    "",
+                );
+                self.upsert("Commands", "BENCH_MOTOR_VALUE", payload.value, "dshot");
+                self.upsert(
+                    "Commands",
+                    "BENCH_MOTOR_DURATION_MS",
+                    payload.duration_ms,
+                    "ms",
+                );
+                self.upsert("Commands", "BENCH_MOTOR_RAMP_MS", payload.ramp_ms, "ms");
+            }
+            HilinkPayload::MotorSweep(payload) => {
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_MASK",
+                    motor_mask_label(payload.motor_mask),
+                    "",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_MODE",
+                    motor_test_mode_label(payload.mode),
+                    "",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_RANGE",
+                    format!("{}->{}", payload.start_value, payload.end_value),
+                    "dshot",
+                );
+                self.upsert("Commands", "BENCH_SWEEP_STEP", payload.step_value, "dshot");
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_STEP_MS",
+                    payload.step_duration_ms,
+                    "ms",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_ZERO_MS",
+                    payload.zero_between_ms,
+                    "ms",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_SWEEP_REPEAT",
+                    payload.repeat_count,
+                    "count",
+                );
+            }
+            HilinkPayload::DshotCommand(payload) => {
+                self.upsert(
+                    "Commands",
+                    "BENCH_DSHOT_MASK",
+                    motor_mask_label(payload.motor_mask),
+                    "",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_DSHOT_COMMAND",
+                    payload.command,
+                    "code",
+                );
+                self.upsert(
+                    "Commands",
+                    "BENCH_DSHOT_REPEAT",
+                    payload.repeat_count,
+                    "count",
+                );
+            }
+            HilinkPayload::ActuatorStatus(payload) => {
+                self.upsert("Actuators", "BENCH_ARMED", payload.armed, "bool");
+                self.upsert(
+                    "Actuators",
+                    "BENCH_ENABLED",
+                    payload.bench_enabled,
+                    "bool",
+                );
+                self.upsert(
+                    "Actuators",
+                    "ACTIVE_MOTOR_MASK",
+                    motor_mask_label(payload.active_motor_mask),
+                    "",
+                );
+                self.upsert(
+                    "Actuators",
+                    "BENCH_MODE",
+                    motor_test_mode_label(payload.mode),
+                    "",
+                );
+                for (index, value) in payload.commanded_dshot.into_iter().enumerate() {
+                    self.upsert(
+                        "Actuators",
+                        format!("COMMAND_DSHOT_{}", index + 1),
+                        value,
+                        "dshot",
+                    );
+                }
+                self.upsert(
+                    "Actuators",
+                    "LAST_COMMAND_AGE_MS",
+                    payload.last_command_age_ms,
+                    "ms",
+                );
+                self.upsert(
+                    "Actuators",
+                    "BENCH_TIMEOUT_MS",
+                    payload.bench_timeout_ms,
+                    "ms",
+                );
+                self.upsert(
+                    "Actuators",
+                    "ACTUATOR_FLAGS",
+                    actuator_flags(payload.flags),
+                    "",
+                );
+            }
             HilinkPayload::Raw(bytes) => {
                 self.upsert("Protocol", "LAST_RAW_PAYLOAD_BYTES", bytes.len(), "bytes");
             }
@@ -966,6 +1307,14 @@ enum MsgType {
     TofWaypoint,
     MissionWaypoint,
     Rtl,
+    BenchEnable,
+    BenchDisable,
+    MotorTest,
+    MotorSweep,
+    MotorStop,
+    DshotCommand,
+    ActuatorStatusRequest,
+    ActuatorStatus,
 }
 
 impl MsgType {
@@ -996,6 +1345,14 @@ impl MsgType {
             44 => Ok(Self::TofWaypoint),
             45 => Ok(Self::MissionWaypoint),
             46 => Ok(Self::Rtl),
+            60 => Ok(Self::BenchEnable),
+            61 => Ok(Self::BenchDisable),
+            62 => Ok(Self::MotorTest),
+            63 => Ok(Self::MotorSweep),
+            64 => Ok(Self::MotorStop),
+            65 => Ok(Self::DshotCommand),
+            66 => Ok(Self::ActuatorStatusRequest),
+            67 => Ok(Self::ActuatorStatus),
             _ => Err(ParseError::UnknownMsgType),
         }
     }
@@ -1027,6 +1384,14 @@ impl MsgType {
             Self::TofWaypoint => "TofWaypoint",
             Self::MissionWaypoint => "MissionWaypoint",
             Self::Rtl => "Rtl",
+            Self::BenchEnable => "BenchEnable",
+            Self::BenchDisable => "BenchDisable",
+            Self::MotorTest => "MotorTest",
+            Self::MotorSweep => "MotorSweep",
+            Self::MotorStop => "MotorStop",
+            Self::DshotCommand => "DshotCommand",
+            Self::ActuatorStatusRequest => "ActuatorStatusRequest",
+            Self::ActuatorStatus => "ActuatorStatus",
         }
     }
 }
@@ -1057,6 +1422,11 @@ enum HilinkPayload {
     GlobalWaypoint(GlobalWaypointPayload),
     CvWaypoint(CvWaypointPayload),
     TofWaypoint(TofWaypointPayload),
+    BenchEnable(BenchEnablePayload),
+    MotorTest(MotorTestPayload),
+    MotorSweep(MotorSweepPayload),
+    DshotCommand(DshotCommandPayload),
+    ActuatorStatus(ActuatorStatusPayload),
     Raw(Vec<u8>),
 }
 
@@ -1215,6 +1585,52 @@ struct TofWaypointPayload {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BenchEnablePayload {
+    magic: u32,
+    timeout_ms: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MotorTestPayload {
+    motor_mask: u8,
+    mode: u8,
+    value: u16,
+    duration_ms: u16,
+    ramp_ms: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MotorSweepPayload {
+    motor_mask: u8,
+    mode: u8,
+    start_value: u16,
+    end_value: u16,
+    step_value: u16,
+    step_duration_ms: u16,
+    zero_between_ms: u16,
+    repeat_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DshotCommandPayload {
+    motor_mask: u8,
+    command: u8,
+    repeat_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActuatorStatusPayload {
+    armed: u8,
+    bench_enabled: u8,
+    active_motor_mask: u8,
+    mode: u8,
+    commanded_dshot: [u16; 4],
+    last_command_age_ms: u16,
+    bench_timeout_ms: u16,
+    flags: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ParseError {
     BufferTooSmall,
     HeaderTooShort,
@@ -1302,7 +1718,10 @@ fn decode_payload(msg_type: MsgType, input: &[u8]) -> Result<HilinkPayload, Pars
         | MsgType::HilReady
         | MsgType::Arm
         | MsgType::Disarm
-        | MsgType::Rtl => {
+        | MsgType::Rtl
+        | MsgType::BenchDisable
+        | MsgType::MotorStop
+        | MsgType::ActuatorStatusRequest => {
             expect_len(input, 0)?;
             Ok(HilinkPayload::Empty)
         }
@@ -1490,6 +1909,71 @@ fn decode_payload(msg_type: MsgType, input: &[u8]) -> Result<HilinkPayload, Pars
                 distance_m: reader.f32()?,
                 bearing_deg: reader.f32()?,
                 elevation_deg: reader.f32()?,
+            }))
+        }
+        MsgType::BenchEnable => {
+            expect_len(input, 8)?;
+            let payload = BenchEnablePayload {
+                magic: reader.u32()?,
+                timeout_ms: reader.u16()?,
+            };
+            reader.bytes::<2>()?;
+            Ok(HilinkPayload::BenchEnable(payload))
+        }
+        MsgType::MotorTest => {
+            expect_len(input, 12)?;
+            let payload = MotorTestPayload {
+                motor_mask: reader.u8()?,
+                mode: reader.u8()?,
+                value: {
+                    reader.bytes::<2>()?;
+                    reader.u16()?
+                },
+                duration_ms: reader.u16()?,
+                ramp_ms: reader.u16()?,
+            };
+            reader.bytes::<2>()?;
+            Ok(HilinkPayload::MotorTest(payload))
+        }
+        MsgType::MotorSweep => {
+            expect_len(input, 16)?;
+            let payload = MotorSweepPayload {
+                motor_mask: reader.u8()?,
+                mode: reader.u8()?,
+                start_value: {
+                    reader.bytes::<2>()?;
+                    reader.u16()?
+                },
+                end_value: reader.u16()?,
+                step_value: reader.u16()?,
+                step_duration_ms: reader.u16()?,
+                zero_between_ms: reader.u16()?,
+                repeat_count: reader.u8()?,
+            };
+            reader.bytes::<1>()?;
+            Ok(HilinkPayload::MotorSweep(payload))
+        }
+        MsgType::DshotCommand => {
+            expect_len(input, 4)?;
+            let payload = DshotCommandPayload {
+                motor_mask: reader.u8()?,
+                command: reader.u8()?,
+                repeat_count: reader.u8()?,
+            };
+            reader.bytes::<1>()?;
+            Ok(HilinkPayload::DshotCommand(payload))
+        }
+        MsgType::ActuatorStatus => {
+            expect_len(input, 20)?;
+            Ok(HilinkPayload::ActuatorStatus(ActuatorStatusPayload {
+                armed: reader.u8()?,
+                bench_enabled: reader.u8()?,
+                active_motor_mask: reader.u8()?,
+                mode: reader.u8()?,
+                commanded_dshot: reader.u16x4()?,
+                last_command_age_ms: reader.u16()?,
+                bench_timeout_ms: reader.u16()?,
+                flags: reader.u32()?,
             }))
         }
         MsgType::Battery | MsgType::RadioStatus => Ok(HilinkPayload::Raw(input.to_vec())),
@@ -1779,6 +2263,59 @@ fn response_flags(value: u32) -> String {
     )
 }
 
+fn motor_test_mode_label(value: u8) -> &'static str {
+    match value {
+        MOTOR_TEST_MODE_STOP => "STOP",
+        MOTOR_TEST_MODE_RAW_DSHOT => "RAW_DSHOT",
+        MOTOR_TEST_MODE_NORMALIZED => "NORMALIZED",
+        _ => "UNKNOWN",
+    }
+}
+
+fn motor_mask_label(value: u8) -> String {
+    if value == 0 {
+        return "none".to_string();
+    }
+    if value == MOTOR_MASK_ALL {
+        return "ALL".to_string();
+    }
+
+    let mut labels = Vec::new();
+    if (value & MOTOR_MASK_M1) != 0 {
+        labels.push("M1");
+    }
+    if (value & MOTOR_MASK_M2) != 0 {
+        labels.push("M2");
+    }
+    if (value & MOTOR_MASK_M3) != 0 {
+        labels.push("M3");
+    }
+    if (value & MOTOR_MASK_M4) != 0 {
+        labels.push("M4");
+    }
+
+    let known_mask = MOTOR_MASK_ALL;
+    let unknown = value & !known_mask;
+    if unknown != 0 {
+        labels.push("EXTRA");
+    }
+
+    labels.join("|")
+}
+
+fn actuator_flags(value: u32) -> String {
+    labels_from_flags(
+        value,
+        &[
+            (1 << 0, "OUTPUT_ACTIVE"),
+            (1 << 1, "COMMAND_TIMEOUT"),
+            (1 << 2, "CLAMPED"),
+            (1 << 3, "REJECTED_WHILE_DISARMED"),
+            (1 << 4, "BENCH_MODE_ENABLED"),
+        ],
+    )
+}
+
 fn sats_label(fix_type: u8) -> String {
     match fix_type {
         0 => "0 no fix".to_string(),
@@ -1890,6 +2427,62 @@ mod tests {
         assert_eq!(payload.ref_stamp.sim_tick, 10);
         assert_eq!(payload.ref_stamp.sim_time_us, 20_000);
         assert_eq!(payload.yaw_deg, 45.0);
+    }
+
+    #[test]
+    fn encodes_motor_test_command() {
+        let command = HilinkCommand::MotorTest(MotorTestCommand {
+            motor_mask: MOTOR_MASK_M1 | MOTOR_MASK_M3,
+            mode: MOTOR_TEST_MODE_RAW_DSHOT,
+            value: 150,
+            duration_ms: 1_000,
+            ramp_ms: 75,
+        });
+        let encoded = encode_hilink_command(&command, 18, 9000).unwrap();
+        let message = decode_message(&encoded, FrameDirection::Tx).unwrap();
+
+        assert_eq!(message.header.msg_type, MsgType::MotorTest);
+        assert_eq!(message.header.flags, HEADER_FLAG_REQUEST_ACK);
+        assert_eq!(message.header.payload_len, 12);
+
+        let HilinkPayload::MotorTest(payload) = message.payload else {
+            panic!("expected motor test payload");
+        };
+        assert_eq!(payload.motor_mask, MOTOR_MASK_M1 | MOTOR_MASK_M3);
+        assert_eq!(payload.mode, MOTOR_TEST_MODE_RAW_DSHOT);
+        assert_eq!(payload.value, 150);
+        assert_eq!(payload.duration_ms, 1_000);
+        assert_eq!(payload.ramp_ms, 75);
+    }
+
+    #[test]
+    fn parses_actuator_status_payload() {
+        let mut payload = Vec::new();
+        payload.push(1);
+        payload.push(1);
+        payload.push(MOTOR_MASK_ALL);
+        payload.push(MOTOR_TEST_MODE_RAW_DSHOT);
+        for value in [120u16, 121, 122, 123] {
+            payload.extend(value.to_le_bytes());
+        }
+        payload.extend(300u16.to_le_bytes());
+        payload.extend(2_000u16.to_le_bytes());
+        payload.extend(((1u32 << 0) | (1u32 << 4)).to_le_bytes());
+
+        let encoded = encode_test_packet(67, 5, 100, &payload);
+        let mut parser = HilinkParserService::new();
+        parser.push_rx_bytes(&encoded);
+
+        let telemetry = parser.telemetry();
+        assert_field(&telemetry, "Actuators", "BENCH_ARMED", "1");
+        assert_field(&telemetry, "Actuators", "ACTIVE_MOTOR_MASK", "ALL");
+        assert_field(&telemetry, "Actuators", "COMMAND_DSHOT_4", "123");
+        assert_field(
+            &telemetry,
+            "Actuators",
+            "ACTUATOR_FLAGS",
+            "OUTPUT_ACTIVE|BENCH_MODE_ENABLED",
+        );
     }
 
     #[test]

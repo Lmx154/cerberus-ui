@@ -3,8 +3,9 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use crate::backend::{
-    CvWaypointCommand, GlobalWaypointCommand, HilSensorFrameCommand, HilinkCommand,
-    HilinkParserService, TimeService, TofWaypointCommand, UartPortInfo, UartService,
+    BenchEnableCommand, CvWaypointCommand, DshotCommand, GlobalWaypointCommand,
+    HilSensorFrameCommand, HilinkCommand, HilinkParserService, MotorSweepCommand,
+    MotorTestCommand, TimeService, TofWaypointCommand, UartPortInfo, UartService,
     encode_hilink_command, parse_hilink_frames_for_display,
 };
 
@@ -163,6 +164,84 @@ impl AppBridge {
 
     pub fn send_hilink_rtl(&mut self) -> Result<(), String> {
         self.send_hilink_command(HilinkCommand::Rtl)
+    }
+
+    pub fn send_hilink_bench_enable(&mut self, timeout_ms: u16) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::BenchEnable(BenchEnableCommand { timeout_ms }))
+    }
+
+    pub fn send_hilink_bench_disable(&mut self) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::BenchDisable)
+    }
+
+    pub fn send_hilink_motor_test(&mut self, command: MotorTestCommand) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::MotorTest(command))
+    }
+
+    pub fn send_hilink_motor_test_values(
+        &mut self,
+        motor_mask: u8,
+        mode: u8,
+        value: u16,
+        duration_ms: u16,
+        ramp_ms: u16,
+    ) -> Result<(), String> {
+        self.send_hilink_motor_test(MotorTestCommand {
+            motor_mask,
+            mode,
+            value,
+            duration_ms,
+            ramp_ms,
+        })
+    }
+
+    pub fn send_hilink_motor_sweep(&mut self, command: MotorSweepCommand) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::MotorSweep(command))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_hilink_motor_sweep_values(
+        &mut self,
+        motor_mask: u8,
+        mode: u8,
+        start_value: u16,
+        end_value: u16,
+        step_value: u16,
+        step_duration_ms: u16,
+        zero_between_ms: u16,
+        repeat_count: u8,
+    ) -> Result<(), String> {
+        self.send_hilink_motor_sweep(MotorSweepCommand {
+            motor_mask,
+            mode,
+            start_value,
+            end_value,
+            step_value,
+            step_duration_ms,
+            zero_between_ms,
+            repeat_count,
+        })
+    }
+
+    pub fn send_hilink_motor_stop(&mut self) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::MotorStop)
+    }
+
+    pub fn send_hilink_dshot_command(
+        &mut self,
+        motor_mask: u8,
+        command: u8,
+        repeat_count: u8,
+    ) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::DshotCommand(DshotCommand {
+            motor_mask,
+            command,
+            repeat_count,
+        }))
+    }
+
+    pub fn send_hilink_actuator_status_request(&mut self) -> Result<(), String> {
+        self.send_hilink_command(HilinkCommand::ActuatorStatusRequest)
     }
 
     pub fn send_hilink_control_waypoint(

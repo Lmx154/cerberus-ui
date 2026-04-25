@@ -18,6 +18,7 @@ enum FrontendTab {
 pub struct FrontendView {
     active_tab: FrontendTab,
     theme: GlobalTheme,
+    debug_tab: debug_tab::DebugTabState,
     mission_tab: MissionTab,
     hil_tab: hil_tab::HilTabState,
     settings_tab: SettingsTabState,
@@ -28,6 +29,7 @@ impl FrontendView {
         Self {
             active_tab: FrontendTab::Mission,
             theme: GlobalTheme::Dark,
+            debug_tab: debug_tab::DebugTabState::new(),
             mission_tab: MissionTab::new(),
             hil_tab: hil_tab::HilTabState::new(),
             settings_tab: SettingsTabState::new(),
@@ -58,7 +60,7 @@ impl FrontendView {
                         &mut self.theme,
                         &mut self.settings_tab,
                     ),
-                    FrontendTab::Debug => debug_tab::render(ui, state),
+                    FrontendTab::Debug => debug_tab::render(ui, state, &mut self.debug_tab, bridge),
                     FrontendTab::Mission => self.mission_tab.render(ui, state, bridge),
                     FrontendTab::Hil => hil_tab::render(ui, state, &mut self.hil_tab, bridge),
                     FrontendTab::Data => data_tab::render(ui),
