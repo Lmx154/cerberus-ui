@@ -2377,6 +2377,37 @@ mod tests {
     }
 
     #[test]
+    fn parses_gps_frame_from_uart() {
+        let mut payload = Vec::new();
+        push_stamp(&mut payload, 15_235, 76_175_000);
+        push_f64(&mut payload, 30.2672345);
+        push_f64(&mut payload, -97.7431567);
+        push_f32(&mut payload, 172.5);
+        push_f32x3(&mut payload, [1.25, -2.5, 0.75]);
+        payload.push(14);
+        payload.push(3);
+        payload.extend([0, 0]);
+
+        let encoded = encode_test_packet(23, 8, 1235, &payload);
+        let mut parser = HilinkParserService::new();
+        parser.push_rx_bytes(&encoded);
+
+        let telemetry = parser.telemetry();
+        assert_eq!(telemetry.rx_frames, 1);
+        assert_field(&telemetry, "Protocol", "LAST_MSG_TYPE", "Gps");
+        assert_field(&telemetry, "Timing", "SIM_TICK", "15235");
+        assert_field(&telemetry, "Timing", "SIM_TIME", "76175000");
+        assert_field(&telemetry, "Navigation", "GPS_LAT", "30.2672345");
+        assert_field(&telemetry, "Navigation", "GPS_LON", "-97.7431567");
+        assert_field(&telemetry, "Navigation", "GPS_ALT_MSL", "172.500");
+        assert_field(&telemetry, "Navigation", "GPS_VEL_NED_X", "1.250");
+        assert_field(&telemetry, "Navigation", "GPS_VEL_NED_Y", "-2.500");
+        assert_field(&telemetry, "Navigation", "GPS_VEL_NED_Z", "0.750");
+        assert_field(&telemetry, "Navigation", "GPS_SAT_COUNT", "14");
+        assert_field(&telemetry, "Navigation", "GPS_FIX_TYPE", "3 3D fix");
+    }
+
+    #[test]
     fn rejects_bad_crc() {
         let mut encoded = encode_test_packet(12, 9, 2222, &[]);
         let index = encoded.len() - 2;
